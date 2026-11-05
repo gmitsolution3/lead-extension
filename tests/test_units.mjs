@@ -50,6 +50,10 @@ import {
   unwrapGoogleRedirect,
   isSocialSharingOrExcluded,
   extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
 } from '../src/lib/url.ts';
 import {
   normalizeName,
@@ -74,6 +78,7 @@ import { getScrollContainer, extractFromDetailPanel } from '../src/content/mapsS
 import {
   generateCsv,
   generateXml,
+  parseLeadsFromCsv,
 } from '../src/lib/exporters.ts';
 
 console.log('--- Running Tests ---');
@@ -118,13 +123,39 @@ assert.strictEqual(isSocialSharingOrExcluded('https://www.google.com/maps/place/
 assert.strictEqual(isSocialSharingOrExcluded('mailto:test@example.com'), true);
 assert.strictEqual(isSocialSharingOrExcluded('tel:01784000999'), true);
 
-// 5. extractFacebook
-console.log('Testing extractFacebook...');
+// 5. extractFacebook, extractInstagram, extractLinkedIn, extractWhatsApp, isAnySocialProfile
+console.log('Testing extractFacebook, extractInstagram, extractLinkedIn, extractWhatsApp, isAnySocialProfile...');
 assert.strictEqual(extractFacebook('https://www.facebook.com/petbangla'), 'https://www.facebook.com/petbangla');
 assert.strictEqual(extractFacebook('https://m.facebook.com/petbangla'), 'https://m.facebook.com/petbangla');
 assert.strictEqual(extractFacebook('http://fb.com/petbangla'), 'http://fb.com/petbangla');
 assert.strictEqual(extractFacebook('http://www.petbangla.com/'), undefined);
 assert.strictEqual(extractFacebook(''), undefined);
+
+assert.strictEqual(extractInstagram('https://www.instagram.com/petbangla'), 'https://www.instagram.com/petbangla');
+assert.strictEqual(extractInstagram('https://instagram.com/pet_care_bd/'), 'https://instagram.com/pet_care_bd/');
+assert.strictEqual(extractInstagram('https://www.instagram.com/p/Cxyz123'), undefined);
+assert.strictEqual(extractInstagram('https://www.instagram.com/explore/'), undefined);
+assert.strictEqual(extractInstagram('http://www.petbangla.com/'), undefined);
+assert.strictEqual(extractInstagram(''), undefined);
+
+assert.strictEqual(extractLinkedIn('https://www.linkedin.com/company/petbangla'), 'https://www.linkedin.com/company/petbangla');
+assert.strictEqual(extractLinkedIn('https://linkedin.com/in/moinkhan'), 'https://linkedin.com/in/moinkhan');
+assert.strictEqual(extractLinkedIn('https://www.linkedin.com/shareArticle?mini=true'), undefined);
+assert.strictEqual(extractLinkedIn('http://www.petbangla.com/'), undefined);
+assert.strictEqual(extractLinkedIn(''), undefined);
+
+assert.strictEqual(extractWhatsApp('https://wa.me/8801784000999'), 'https://wa.me/8801784000999');
+assert.strictEqual(extractWhatsApp('https://api.whatsapp.com/send?phone=8801784000999'), 'https://wa.me/8801784000999');
+assert.strictEqual(extractWhatsApp('https://wa.me/?text=foo'), undefined);
+assert.strictEqual(extractWhatsApp('http://www.petbangla.com/'), undefined);
+assert.strictEqual(extractWhatsApp(''), undefined);
+
+assert.strictEqual(isAnySocialProfile('https://facebook.com/petbangla'), true);
+assert.strictEqual(isAnySocialProfile('https://instagram.com/petbangla'), true);
+assert.strictEqual(isAnySocialProfile('https://linkedin.com/company/petbangla'), true);
+assert.strictEqual(isAnySocialProfile('https://wa.me/8801784000999'), true);
+assert.strictEqual(isAnySocialProfile('https://petbangla.com'), false);
+assert.strictEqual(isAnySocialProfile(''), false);
 
 // 6. cleanAddressText & parseCardName
 console.log('Testing cleanAddressText & parseCardName...');
@@ -141,7 +172,7 @@ assert.strictEqual(parseCardName('AB · 4.5 ★'), 'AB');
 // 7. findDuplicateIndex
 console.log('Testing findDuplicateIndex...');
 const existing = [
-  { id: '1', source: 'Google Maps', name: 'Pet Bangla', phone: '01784000999', email: '', website: 'http://petbangla.com', address: 'Road 10, Mirpur', facebook: 'https://facebook.com/petbangla' },
+  { id: '1', source: 'Google Maps', name: 'Pet Bangla', phone: '01784000999', email: '', website: 'http://petbangla.com', address: 'Road 10, Mirpur', facebook: 'https://facebook.com/petbangla', instagram: 'https://instagram.com/petbangla', linkedin: 'https://linkedin.com/company/petbangla', whatsapp: 'https://wa.me/8801784000999' },
   { id: '2', source: 'Google Maps', name: 'Dhaka Pet Zone', phone: '', email: '', website: 'https://dhakapet.com', address: 'Sector 4, Uttara' },
   { id: '3', source: 'Google Maps', name: 'Mirpur Birds & Pet', phone: '', email: '', website: '', address: 'Plot 5, Section 10, Mirpur 10, Dhaka 1216' },
 ];
@@ -151,6 +182,15 @@ assert.strictEqual(findDuplicateIndex({ id: 'c1', source: 'Google Maps', name: '
 
 // Match by Facebook URL
 assert.strictEqual(findDuplicateIndex({ id: 'c2', source: 'Google Maps', name: 'Different Name FB', phone: '', email: '', website: '', facebook: 'https://facebook.com/petbangla' }, existing), 0);
+
+// Match by Instagram URL
+assert.strictEqual(findDuplicateIndex({ id: 'c2_ig', source: 'Google Maps', name: 'Different Name IG', phone: '', email: '', website: '', instagram: 'https://instagram.com/petbangla' }, existing), 0);
+
+// Match by LinkedIn URL
+assert.strictEqual(findDuplicateIndex({ id: 'c2_li', source: 'Google Maps', name: 'Different Name LI', phone: '', email: '', website: '', linkedin: 'https://linkedin.com/company/petbangla' }, existing), 0);
+
+// Match by WhatsApp
+assert.strictEqual(findDuplicateIndex({ id: 'c2_wa', source: 'Google Maps', name: 'Different Name WA', phone: '', email: '', website: '', whatsapp: 'https://wa.me/8801784000999' }, existing), 0);
 
 // Match by name + website
 assert.strictEqual(findDuplicateIndex({ id: 'c3', source: 'Google Maps', name: 'Dhaka Pet Zone', phone: '', email: '', website: 'https://dhakapet.com' }, existing), 1);
@@ -164,8 +204,8 @@ assert.strictEqual(findDuplicateIndex({ id: 'c5', source: 'Google Maps', name: '
 // Non-duplicate
 assert.strictEqual(findDuplicateIndex({ id: 'c6', source: 'Google Maps', name: 'Brand New Shop', phone: '01999999999', email: '', website: 'https://newshop.com' }, existing), -1);
 
-// 8. generateCsv & generateXml (checking Facebook column at end)
-console.log('Testing generateCsv & generateXml...');
+// 8. generateCsv, generateXml, parseLeadsFromCsv
+console.log('Testing generateCsv, generateXml & parseLeadsFromCsv...');
 const sampleLeads = [
   {
     id: 'l1',
@@ -176,6 +216,9 @@ const sampleLeads = [
     website: '',
     address: 'Road 10, Mirpur',
     facebook: 'https://facebook.com/petbangla',
+    instagram: 'https://instagram.com/petbangla',
+    linkedin: 'https://linkedin.com/company/petbangla',
+    whatsapp: 'https://wa.me/8801784000999',
   },
   {
     id: 'l2',
@@ -189,15 +232,40 @@ const sampleLeads = [
 ];
 
 const csv = generateCsv(sampleLeads);
-assert.ok(csv.startsWith('\uFEFFSource,Name,Phone,Email,Website,Address,Facebook'), 'CSV header should have Facebook at the end');
-assert.ok(csv.includes('"Google Maps","Pet Bangla","01784000999","info@petbangla.com","","Road 10, Mirpur","https://facebook.com/petbangla"'));
-assert.ok(csv.includes('"Google Maps","No Web Shop","01700000000","","","Mirpur 10",""'));
+assert.ok(csv.startsWith('\uFEFFSource,Name,Phone,Email,Website,Address,Facebook,Instagram,LinkedIn,WhatsApp'), 'CSV header must include all social columns');
+assert.ok(csv.includes('"Google Maps","Pet Bangla","01784000999","info@petbangla.com","","Road 10, Mirpur","https://facebook.com/petbangla","https://instagram.com/petbangla","https://linkedin.com/company/petbangla","https://wa.me/8801784000999"'));
+assert.ok(csv.includes('"Google Maps","No Web Shop","01700000000","","","Mirpur 10","","","",""'));
 
 const xml = generateXml(sampleLeads);
 assert.ok(xml.includes('<source>Google Maps</source>'));
 assert.ok(xml.includes('<name>Pet Bangla</name>'));
 assert.ok(xml.includes('<facebook>https://facebook.com/petbangla</facebook>'));
-assert.ok(xml.includes('<facebook></facebook>'));
+assert.ok(xml.includes('<instagram>https://instagram.com/petbangla</instagram>'));
+assert.ok(xml.includes('<linkedin>https://linkedin.com/company/petbangla</linkedin>'));
+assert.ok(xml.includes('<whatsapp>https://wa.me/8801784000999</whatsapp>'));
+
+// Test parseLeadsFromCsv
+console.log('Testing parseLeadsFromCsv...');
+const testCsv = `Source,Name,Phone,Email,Website,Address,Facebook,Instagram,LinkedIn,WhatsApp\r
+"Google Maps","Pet ""Big"" Store","01784000111","info@bigstore.com","https://bigstore.com","House 1, Road 2, Mirpur","https://facebook.com/bigstore","https://instagram.com/bigstore","https://linkedin.com/company/bigstore","https://wa.me/8801784000111"\r
+"Google Maps","Only Social Shop","01799999999","","","Sector 10, Uttara","https://facebook.com/onlysocial","","",""\n`;
+
+const parsedLeads = parseLeadsFromCsv(testCsv);
+assert.strictEqual(parsedLeads.length, 2, 'Should parse 2 leads from CSV');
+assert.strictEqual(parsedLeads[0].name, 'Pet "Big" Store', 'Should unescape double quotes in CSV');
+assert.strictEqual(parsedLeads[0].phone, '01784000111');
+assert.strictEqual(parsedLeads[0].email, 'info@bigstore.com');
+assert.strictEqual(parsedLeads[0].website, 'https://bigstore.com');
+assert.strictEqual(parsedLeads[0].address, 'House 1, Road 2, Mirpur', 'Should handle comma inside quotes');
+assert.strictEqual(parsedLeads[0].facebook, 'https://facebook.com/bigstore');
+assert.strictEqual(parsedLeads[0].instagram, 'https://instagram.com/bigstore');
+assert.strictEqual(parsedLeads[0].linkedin, 'https://linkedin.com/company/bigstore');
+assert.strictEqual(parsedLeads[0].whatsapp, 'https://wa.me/8801784000111');
+assert.ok(parsedLeads[0].id, 'Parsed lead must have generated ID');
+
+assert.strictEqual(parsedLeads[1].name, 'Only Social Shop');
+assert.strictEqual(parsedLeads[1].website, '');
+assert.strictEqual(parsedLeads[1].facebook, 'https://facebook.com/onlysocial');
 
 // 9. Storage, SearchGroups, Migration, and Scoped Deduplication
 console.log('Testing SearchGroups, migration & scoped deduplication...');
@@ -412,5 +480,31 @@ const webLead = extractFromDetailPanel(mockWebPane);
 assert.strictEqual(webLead.website, 'http://petbangla.com/', 'Regular website should be assigned to website');
 assert.strictEqual(webLead.facebook, undefined, 'Regular website should not populate facebook');
 assert.ok(webLead.id, 'extractFromDetailPanel must assign a lead ID');
+
+// Multi-social separation tests (Instagram, LinkedIn, WhatsApp)
+const mockMultiSocialPane = {
+  getAttribute: (attr) => (attr === 'aria-label' ? 'Multi Social Shop' : null),
+  querySelector: (sel) => {
+    if (sel === 'h1') return { textContent: 'Multi Social Shop' };
+    if (sel.includes('authority')) return { href: 'https://www.instagram.com/multisocial', getAttribute: () => 'https://www.instagram.com/multisocial' };
+    return null;
+  },
+  querySelectorAll: (sel) => {
+    if (sel === 'a[href]') {
+      return [
+        { href: 'https://www.linkedin.com/company/multisocial', getAttribute: () => 'https://www.linkedin.com/company/multisocial' },
+        { href: 'https://wa.me/8801700000000', getAttribute: () => 'https://wa.me/8801700000000' },
+      ];
+    }
+    return [];
+  },
+  textContent: '',
+};
+const msLead = extractFromDetailPanel(mockMultiSocialPane);
+assert.strictEqual(msLead.website, '', 'Social profile in authority link must leave website empty');
+assert.strictEqual(msLead.instagram, 'https://www.instagram.com/multisocial');
+assert.strictEqual(msLead.linkedin, 'https://www.linkedin.com/company/multisocial');
+assert.strictEqual(msLead.whatsapp, 'https://wa.me/8801700000000');
+assert.ok(msLead.id, 'Multi-social lead must have an ID');
 
 console.log('All tests passed successfully!');

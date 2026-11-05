@@ -3,12 +3,20 @@ import {
   unwrapGoogleRedirect,
   isSocialSharingOrExcluded,
   extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
 } from '@/lib/url';
 
 export {
   unwrapGoogleRedirect,
   isSocialSharingOrExcluded,
   extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
 };
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));

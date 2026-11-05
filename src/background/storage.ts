@@ -1,6 +1,13 @@
 import type { Lead, SearchGroup, KnownLeads, ExtractionStatus } from '@/types/lead';
 import { DEFAULT_EXTRACTION_STATUS, generateLeadId } from '@/types/lead';
-import { normalizeUrl, extractFacebook } from '@/lib/url';
+import {
+  normalizeUrl,
+  extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
+} from '@/lib/url';
 import { enrichLeadEmail } from './enrichment';
 
 export let saveQueue: Promise<any> = Promise.resolve();
@@ -119,7 +126,13 @@ export async function getKnownLeadsForQuery(query: string): Promise<KnownLeads> 
   const websites = Array.from(
     new Set(
       existingGroup.leads
-        .flatMap((l) => [normalizeUrl(l.website || ''), normalizeUrl(l.facebook || '')])
+        .flatMap((l) => [
+          normalizeUrl(l.website || ''),
+          normalizeUrl(l.facebook || ''),
+          normalizeUrl(l.instagram || ''),
+          normalizeUrl(l.linkedin || ''),
+          normalizeUrl(l.whatsapp || ''),
+        ])
         .filter((w) => w.length > 6)
     )
   );
@@ -133,6 +146,9 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
   const normAddr = (candidate.address || '').trim().toLowerCase();
   const cleanCandWeb = normalizeUrl(candidate.website || '');
   const cleanCandFb = normalizeUrl(candidate.facebook || '');
+  const cleanCandIg = normalizeUrl(candidate.instagram || '');
+  const cleanCandLi = normalizeUrl(candidate.linkedin || '');
+  const cleanCandWa = extractPhoneDigits(candidate.whatsapp || '') || normalizeUrl(candidate.whatsapp || '');
 
   return existingLeads.findIndex((l) => {
     // a) Phone match: digits length >= 7 and identical
@@ -147,11 +163,29 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
       return true;
     }
 
+    // c) Instagram match: both have non-empty Instagram URLs (length > 12) and are identical
+    const cleanExIg = normalizeUrl(l.instagram || '');
+    if (cleanCandIg.length > 12 && cleanExIg.length > 12 && cleanCandIg === cleanExIg) {
+      return true;
+    }
+
+    // d) LinkedIn match: both have non-empty LinkedIn URLs (length > 12) and are identical
+    const cleanExLi = normalizeUrl(l.linkedin || '');
+    if (cleanCandLi.length > 12 && cleanExLi.length > 12 && cleanCandLi === cleanExLi) {
+      return true;
+    }
+
+    // e) WhatsApp match: both have non-empty WhatsApp digits (>= 7) or identical URLs
+    const cleanExWa = extractPhoneDigits(l.whatsapp || '') || normalizeUrl(l.whatsapp || '');
+    if (cleanCandWa.length >= 7 && cleanExWa.length >= 7 && cleanCandWa === cleanExWa) {
+      return true;
+    }
+
     const exNormName = (l.name || '').trim().toLowerCase();
     const sameName = normName === exNormName && normName.length > 0;
 
     if (sameName) {
-      // c) Name + Website match: exact normalized name AND normalized website matches (length > 10 / length > 6)
+      // Name + Website match: exact normalized name AND normalized website matches (length > 10 / length > 6)
       const exNormWeb = (l.website || '').trim().toLowerCase();
       if (normWeb.length > 10 && exNormWeb.length > 10 && normWeb === exNormWeb) {
         return true;
@@ -161,12 +195,27 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
         return true;
       }
 
-      // d) Name + Facebook match
+      // Name + Facebook match
       if (cleanCandFb.length > 12 && cleanExFb.length > 12 && cleanCandFb === cleanExFb) {
         return true;
       }
 
-      // e) Name + Address match: exact normalized name AND normalized street address matches (length > 15)
+      // Name + Instagram match
+      if (cleanCandIg.length > 12 && cleanExIg.length > 12 && cleanCandIg === cleanExIg) {
+        return true;
+      }
+
+      // Name + LinkedIn match
+      if (cleanCandLi.length > 12 && cleanExLi.length > 12 && cleanCandLi === cleanExLi) {
+        return true;
+      }
+
+      // Name + WhatsApp match
+      if (cleanCandWa.length >= 7 && cleanExWa.length >= 7 && cleanCandWa === cleanExWa) {
+        return true;
+      }
+
+      // Name + Address match: exact normalized name AND normalized street address matches (length > 15)
       const exNormAddr = (l.address || '').trim().toLowerCase();
       if (normAddr.length > 15 && exNormAddr.length > 15 && normAddr === exNormAddr) {
         return true;
@@ -276,10 +325,24 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
         changed = true;
       }
       if (!existing.website && newLead.website) {
-        const isFb = Boolean(extractFacebook(newLead.website));
-        if (isFb) {
+        if (extractFacebook(newLead.website)) {
           if (!existing.facebook) {
             existing.facebook = newLead.website;
+            changed = true;
+          }
+        } else if (extractInstagram(newLead.website)) {
+          if (!existing.instagram) {
+            existing.instagram = newLead.website;
+            changed = true;
+          }
+        } else if (extractLinkedIn(newLead.website)) {
+          if (!existing.linkedin) {
+            existing.linkedin = newLead.website;
+            changed = true;
+          }
+        } else if (extractWhatsApp(newLead.website)) {
+          if (!existing.whatsapp) {
+            existing.whatsapp = newLead.website;
             changed = true;
           }
         } else {
@@ -294,6 +357,18 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
       }
       if (!existing.facebook && newLead.facebook) {
         existing.facebook = newLead.facebook;
+        changed = true;
+      }
+      if (!existing.instagram && newLead.instagram) {
+        existing.instagram = newLead.instagram;
+        changed = true;
+      }
+      if (!existing.linkedin && newLead.linkedin) {
+        existing.linkedin = newLead.linkedin;
+        changed = true;
+      }
+      if (!existing.whatsapp && newLead.whatsapp) {
+        existing.whatsapp = newLead.whatsapp;
         changed = true;
       }
 
@@ -338,7 +413,7 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
     });
 
     // Asynchronously enrich email if website is present and email is missing
-    if (newLead.website && !extractFacebook(newLead.website) && !newLead.email) {
+    if (newLead.website && !isAnySocialProfile(newLead.website) && !newLead.email) {
       enrichLeadEmail(newLead).catch(() => {});
     }
 
@@ -346,4 +421,82 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
   };
 
   return enqueueTask(task);
+}
+
+export function importLeads(
+  leads: Partial<Lead>[],
+  groupName?: string,
+  groupId?: string
+): Promise<{ searchGroups: SearchGroup[]; targetGroupId: string }> {
+  return enqueueTask(async () => {
+    const groups = await getSearchGroups();
+    let targetGroup: SearchGroup | undefined;
+
+    if (groupId) {
+      targetGroup = groups.find((g) => g.id === groupId);
+    }
+
+    if (!targetGroup) {
+      const activeName = (groupName || 'Imported Leads').trim() || 'Imported Leads';
+      targetGroup = {
+        id: `group-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        query: activeName,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        leads: [],
+      };
+      groups.unshift(targetGroup);
+    } else {
+      targetGroup.updatedAt = Date.now();
+    }
+
+    for (const raw of leads) {
+      if (!raw || !raw.name) continue;
+      const leadItem: Lead = {
+        id: raw.id || generateLeadId(),
+        source: raw.source || 'CSV Import',
+        name: raw.name.trim(),
+        phone: raw.phone || '',
+        email: raw.email || '',
+        website: raw.website || '',
+        address: raw.address || '',
+        facebook: raw.facebook,
+        instagram: raw.instagram,
+        linkedin: raw.linkedin,
+        whatsapp: raw.whatsapp,
+        searchQuery: targetGroup.query,
+      };
+
+      const dupIndex = findDuplicateIndex(leadItem, targetGroup.leads);
+      if (dupIndex !== -1) {
+        const existing = targetGroup.leads[dupIndex];
+        if (!existing.phone && leadItem.phone) existing.phone = leadItem.phone;
+        if (!existing.email && leadItem.email) existing.email = leadItem.email;
+        if (!existing.website && leadItem.website) existing.website = leadItem.website;
+        if (!existing.address && leadItem.address) existing.address = leadItem.address;
+        if (!existing.facebook && leadItem.facebook) existing.facebook = leadItem.facebook;
+        if (!existing.instagram && leadItem.instagram) existing.instagram = leadItem.instagram;
+        if (!existing.linkedin && leadItem.linkedin) existing.linkedin = leadItem.linkedin;
+        if (!existing.whatsapp && leadItem.whatsapp) existing.whatsapp = leadItem.whatsapp;
+      } else {
+        targetGroup.leads.push(leadItem);
+      }
+    }
+
+    targetGroup.updatedAt = Date.now();
+    await saveSearchGroups(groups);
+
+    chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: groups }, () => {
+      if (chrome.runtime.lastError) {
+        /* ignore */
+      }
+    });
+    chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: groups.flatMap((g) => g.leads) }, () => {
+      if (chrome.runtime.lastError) {
+        /* ignore */
+      }
+    });
+
+    return { searchGroups: groups, targetGroupId: targetGroup.id };
+  });
 }

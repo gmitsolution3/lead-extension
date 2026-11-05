@@ -127,3 +127,96 @@ export function extractFacebook(url: string): string | undefined {
   }
   return undefined;
 }
+
+export function extractInstagram(url: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    let target = url.trim();
+    if (!/^https?:\/\//i.test(target)) {
+      target = 'https://' + target;
+    }
+    const parsed = new URL(target);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'instagram.com' || host.endsWith('.instagram.com')) {
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (segments.length === 0) return undefined;
+      const first = segments[0].toLowerCase();
+      const excluded = ['p', 'reel', 'reels', 'stories', 'explore', 'accounts', 'share', 'direct', 'about', 'legal'];
+      if (excluded.includes(first)) return undefined;
+      return url;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+export function extractLinkedIn(url: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    let target = url.trim();
+    if (!/^https?:\/\//i.test(target)) {
+      target = 'https://' + target;
+    }
+    const parsed = new URL(target);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) {
+      const path = parsed.pathname.toLowerCase();
+      if (path.includes('/share') || path.includes('/sharing')) {
+        return undefined;
+      }
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (segments.length === 0) return undefined;
+      const first = segments[0].toLowerCase();
+      if (['share', 'sharing', 'feed', 'login', 'signup'].includes(first)) {
+        return undefined;
+      }
+      return url;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+export function extractWhatsApp(url: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    let target = url.trim();
+    if (!/^https?:\/\//i.test(target)) {
+      target = 'https://' + target;
+    }
+    const parsed = new URL(target);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'wa.me' || host.endsWith('.wa.me')) {
+      const digits = parsed.pathname.replace(/^\//, '').split(/[/?#]/)[0].replace(/\D/g, '');
+      if (digits.length >= 7) {
+        return `https://wa.me/${digits}`;
+      }
+    }
+    if (host.includes('whatsapp.com')) {
+      const phoneParam = parsed.searchParams.get('phone') || '';
+      const digits = phoneParam.replace(/\D/g, '');
+      if (digits.length >= 7) {
+        return `https://wa.me/${digits}`;
+      }
+      const pathDigits = parsed.pathname.replace(/\D/g, '');
+      if (pathDigits.length >= 7) {
+        return `https://wa.me/${pathDigits}`;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+export function isAnySocialProfile(url: string): boolean {
+  if (!url) return false;
+  return Boolean(
+    extractFacebook(url) ||
+    extractInstagram(url) ||
+    extractLinkedIn(url) ||
+    extractWhatsApp(url)
+  );
+}

@@ -1,4 +1,4 @@
-import type { Lead, KnownLeads } from '@/types/lead';
+import type { Lead, KnownLeads, ExtractionLimit } from '@/types/lead';
 import { generateLeadId } from '@/types/lead';
 import { normalizeUrl } from '@/lib/url';
 import {
@@ -17,6 +17,11 @@ import {
   waitForDetailReady,
   isVisible,
   extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
+  unwrapGoogleRedirect,
   normalizeName,
 } from './domUtils';
 
@@ -71,11 +76,58 @@ export function extractFromDetailPanel(pane?: HTMLElement | null): Lead {
   // Phone
   const phone = extractPhoneFromElement(pane);
 
-  // Website & Facebook
+  // Outbound social anchors scan
+  let facebook: string | undefined;
+  let instagram: string | undefined;
+  let linkedin: string | undefined;
+  let whatsapp: string | undefined;
+
+  const anchors = Array.from(pane.querySelectorAll<HTMLAnchorElement>('a[href]'));
+  for (const a of anchors) {
+    const rawHref = a.getAttribute('href') || a.href || '';
+    const unwrapped = unwrapGoogleRedirect(rawHref);
+    if (!unwrapped) continue;
+
+    if (!facebook) {
+      const fb = extractFacebook(unwrapped);
+      if (fb) facebook = fb;
+    }
+    if (!instagram) {
+      const ig = extractInstagram(unwrapped);
+      if (ig) instagram = ig;
+    }
+    if (!linkedin) {
+      const li = extractLinkedIn(unwrapped);
+      if (li) linkedin = li;
+    }
+    if (!whatsapp) {
+      const wa = extractWhatsApp(unwrapped);
+      if (wa) whatsapp = wa;
+    }
+  }
+
+  // Website & Authority link check
   const rawWebsite = extractWebsiteFromElement(pane);
-  const facebookUrl = extractFacebook(rawWebsite);
-  const website = facebookUrl ? '' : rawWebsite;
-  const facebook = facebookUrl || undefined;
+  if (rawWebsite) {
+    if (!facebook && extractFacebook(rawWebsite)) facebook = extractFacebook(rawWebsite);
+    if (!instagram && extractInstagram(rawWebsite)) instagram = extractInstagram(rawWebsite);
+    if (!linkedin && extractLinkedIn(rawWebsite)) linkedin = extractLinkedIn(rawWebsite);
+    if (!whatsapp && extractWhatsApp(rawWebsite)) whatsapp = extractWhatsApp(rawWebsite);
+  }
+
+  // Check phone or WhatsApp button action
+  if (!whatsapp) {
+    const waEl = pane.querySelector('[data-item-id*="whatsapp" i], [aria-label*="whatsapp" i]');
+    if (waEl) {
+      const rawWa = waEl.getAttribute('data-item-id') || waEl.getAttribute('aria-label') || '';
+      const matchedWa = extractWhatsApp(rawWa);
+      if (matchedWa) whatsapp = matchedWa;
+    }
+  }
+
+  // Website Separation Rule: If rawWebsite is a social profile, leave website as empty string ''
+  const isSocial = isAnySocialProfile(rawWebsite);
+  const website = isSocial ? '' : rawWebsite;
 
   // Address
   const addrEl = pane.querySelector(
@@ -107,19 +159,25 @@ export function extractFromDetailPanel(pane?: HTMLElement | null): Lead {
     website,
     address,
     ...(facebook ? { facebook } : {}),
+    ...(instagram ? { instagram } : {}),
+    ...(linkedin ? { linkedin } : {}),
+    ...(whatsapp ? { whatsapp } : {}),
   };
 }
 
 // ── Google Maps Scraper ────────────────────────────────────────────────────
 export async function scrapeGoogleMaps(
   checkActive: () => boolean,
-  knownLeads?: KnownLeads
+  knownLeads?: KnownLeads,
+  limit: ExtractionLimit = 0
 ): Promise<void> {
-  console.log('[LeadScraper] Starting Google Maps extraction...');
+  console.log(`[LeadScraper] Starting Google Maps extraction (limit: ${limit === 0 ? 'Unlimited' : limit})...`);
 
   const knownPhoneDigitsSet = new Set<string>(knownLeads?.phoneDigits || []);
   const knownNamesSet = new Set<string>(knownLeads?.normalizedNames || []);
   const knownWebsitesSet = new Set<string>(knownLeads?.websites || []);
+
+  let newlyCollectedCount = 0;
 
   // Wait for results feed
   let feed: Element | null = await waitFor('div[role="feed"]', 12000, checkActive);
@@ -139,6 +197,15 @@ export async function scrapeGoogleMaps(
     const singleLead = extractFromDetailPanel(singlePane);
     if (singleLead?.name) {
       saveLead(singleLead);
+      newlyCollectedCount++;
+      if (limit > 0 && newlyCollectedCount >= limit) {
+        console.log(`[LeadScraper] Reached target limit of ${limit} leads. Auto-stopping...`);
+        chrome.runtime.sendMessage({ type: 'EXTRACTION_DONE', reason: 'limit_reached' }, () => {
+          if (chrome.runtime.lastError) {
+            /* ignore */
+          }
+        });
+      }
       return;
     }
     chrome.runtime.sendMessage(
@@ -227,8 +294,22 @@ export async function scrapeGoogleMaps(
 
       const cardPhone = cardContainer ? extractPhoneFromElement(cardContainer as HTMLElement) : '';
       const rawCardWebsite = cardContainer ? extractWebsiteFromElement(cardContainer as HTMLElement) : '';
-      const cardFacebook = extractFacebook(rawCardWebsite);
-      const cardWebsite = cardFacebook ? '' : rawCardWebsite;
+      let cardFacebook = extractFacebook(rawCardWebsite);
+      let cardInstagram = extractInstagram(rawCardWebsite);
+      let cardLinkedIn = extractLinkedIn(rawCardWebsite);
+      let cardWhatsApp = extractWhatsApp(rawCardWebsite);
+
+      if (cardContainer) {
+        const cardAnchors = Array.from((cardContainer as HTMLElement).querySelectorAll<HTMLAnchorElement>('a[href]'));
+        for (const ca of cardAnchors) {
+          const u = unwrapGoogleRedirect(ca.getAttribute('href') || ca.href || '');
+          if (!cardFacebook && extractFacebook(u)) cardFacebook = extractFacebook(u);
+          if (!cardInstagram && extractInstagram(u)) cardInstagram = extractInstagram(u);
+          if (!cardLinkedIn && extractLinkedIn(u)) cardLinkedIn = extractLinkedIn(u);
+          if (!cardWhatsApp && extractWhatsApp(u)) cardWhatsApp = extractWhatsApp(u);
+        }
+      }
+      const cardWebsite = isAnySocialProfile(rawCardWebsite) ? '' : rawCardWebsite;
       const cardAddress = cardContainer ? extractAddressFromElement(cardContainer as HTMLElement) : '';
 
       // ── Resumable Incremental Continuation: Skip already-saved places ──
@@ -239,7 +320,8 @@ export async function scrapeGoogleMaps(
       }
 
       const normName = normalizeName(cardName);
-      const normCardWeb = normalizeUrl(cardWebsite || cardFacebook || '');
+      const anyCardSocialOrWeb = cardWebsite || cardFacebook || cardInstagram || cardLinkedIn || cardWhatsApp || '';
+      const normCardWeb = normalizeUrl(anyCardSocialOrWeb);
       if (normName && knownNamesSet.has(normName)) {
         if (normCardWeb.length > 6 && knownWebsitesSet.has(normCardWeb)) {
           console.log(`[LeadScraper] Skipping already-saved lead (name+web match): ${cardName}`);
@@ -308,11 +390,25 @@ export async function scrapeGoogleMaps(
       const finalName = (isVerified && detail.name) ? detail.name : cardName;
       const finalPhone = (isVerified && detail.phone) ? detail.phone : cardPhone;
       const rawWeb = (isVerified && detail.website) ? detail.website : cardWebsite;
-      const isFb = Boolean(extractFacebook(rawWeb));
+      const isSocial = isAnySocialProfile(rawWeb);
+      const finalWebsite = isSocial ? '' : rawWeb;
+
       const finalFacebook = (isVerified && detail.facebook)
         ? detail.facebook
-        : (isFb ? rawWeb : cardFacebook || undefined);
-      const finalWebsite = isFb ? '' : rawWeb;
+        : (extractFacebook(rawWeb) || cardFacebook || undefined);
+
+      const finalInstagram = (isVerified && detail.instagram)
+        ? detail.instagram
+        : (extractInstagram(rawWeb) || cardInstagram || undefined);
+
+      const finalLinkedIn = (isVerified && detail.linkedin)
+        ? detail.linkedin
+        : (extractLinkedIn(rawWeb) || cardLinkedIn || undefined);
+
+      const finalWhatsApp = (isVerified && detail.whatsapp)
+        ? detail.whatsapp
+        : (extractWhatsApp(rawWeb) || cardWhatsApp || undefined);
+
       const finalAddress = (isVerified && detail.address) ? detail.address : cardAddress;
       const finalEmail = (isVerified && detail.email) ? detail.email : '';
 
@@ -325,11 +421,14 @@ export async function scrapeGoogleMaps(
         website: finalWebsite,
         address: finalAddress,
         ...(finalFacebook ? { facebook: finalFacebook } : {}),
+        ...(finalInstagram ? { instagram: finalInstagram } : {}),
+        ...(finalLinkedIn ? { linkedin: finalLinkedIn } : {}),
+        ...(finalWhatsApp ? { whatsapp: finalWhatsApp } : {}),
       };
 
       const source = {
         phone: (isVerified && detail.phone) ? 'detail' : cardPhone ? 'card' : '',
-        website: (isVerified && (detail.website || detail.facebook)) ? 'detail' : (cardWebsite || cardFacebook) ? 'card' : '',
+        website: (isVerified && (detail.website || detail.facebook || detail.instagram || detail.linkedin || detail.whatsapp)) ? 'detail' : (cardWebsite || cardFacebook || cardInstagram || cardLinkedIn || cardWhatsApp) ? 'card' : '',
         address: (isVerified && detail.address) ? 'detail' : cardAddress ? 'card' : '',
       };
 
@@ -348,6 +447,7 @@ export async function scrapeGoogleMaps(
       if (lead.name) {
         console.log('[LeadScraper] Lead:', lead.name, '| phone:', lead.phone, '| web:', lead.website);
         saveLead(lead);
+        newlyCollectedCount++;
 
         // Add newly collected identifiers to prevent re-visiting on dynamic page re-renders
         const pDigits = (lead.phone || '').replace(/\D/g, '');
@@ -358,6 +458,29 @@ export async function scrapeGoogleMaps(
         if (w1.length > 6) knownWebsitesSet.add(w1);
         const w2 = normalizeUrl(lead.facebook || '');
         if (w2.length > 6) knownWebsitesSet.add(w2);
+        if (lead.instagram) {
+          const w3 = normalizeUrl(lead.instagram);
+          if (w3.length > 6) knownWebsitesSet.add(w3);
+        }
+        if (lead.linkedin) {
+          const w4 = normalizeUrl(lead.linkedin);
+          if (w4.length > 6) knownWebsitesSet.add(w4);
+        }
+        if (lead.whatsapp) {
+          const w5 = normalizeUrl(lead.whatsapp);
+          if (w5.length > 6) knownWebsitesSet.add(w5);
+        }
+
+        // Limit Check Safeguard
+        if (limit > 0 && newlyCollectedCount >= limit) {
+          console.log(`[LeadScraper] Reached target limit of ${limit} leads. Auto-stopping...`);
+          chrome.runtime.sendMessage({ type: 'EXTRACTION_DONE', reason: 'limit_reached' }, () => {
+            if (chrome.runtime.lastError) {
+              /* ignore */
+            }
+          });
+          return;
+        }
       }
 
       if (isVerified) {

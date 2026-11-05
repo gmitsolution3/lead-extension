@@ -467,13 +467,14 @@ export default defineConfig([
 </file>
 
 <file path="src/background/navigation.ts">
-import type { KnownLeads } from '@/types/lead';
+import type { KnownLeads, ExtractionLimit } from '@/types/lead';
 import { setExtractionStatus } from './storage';
 
 export function sendStartScrapingWithRetry(
   tabId: number,
   query?: string,
   knownLeads?: KnownLeads,
+  limit?: ExtractionLimit,
   retries = 30
 ) {
   let attempts = 0;
@@ -503,7 +504,7 @@ export function sendStartScrapingWithRetry(
       clearInterval(interval);
       chrome.tabs.sendMessage(
         tabId,
-        { action: 'START_SCRAPING', query, knownLeads },
+        { action: 'START_SCRAPING', query, knownLeads, limit },
         (res) => {
           if (chrome.runtime.lastError) {
             /* ignore */
@@ -519,7 +520,8 @@ export function navigateTabAndScrape(
   tabId: number,
   targetUrl: string,
   query?: string,
-  knownLeads?: KnownLeads
+  knownLeads?: KnownLeads,
+  limit?: ExtractionLimit
 ) {
   let navigationHandled = false;
 
@@ -528,7 +530,7 @@ export function navigateTabAndScrape(
     navigationHandled = true;
     chrome.tabs.onUpdated.removeListener(onUpdated);
     clearTimeout(navTimeout);
-    sendStartScrapingWithRetry(tabId, query, knownLeads);
+    sendStartScrapingWithRetry(tabId, query, knownLeads, limit);
   };
 
   // Register listener BEFORE triggering navigation (fixes race condition)
@@ -538,7 +540,7 @@ export function navigateTabAndScrape(
   const navTimeout = setTimeout(() => {
     if (navigationHandled) return;
     chrome.tabs.onUpdated.removeListener(onUpdated);
-    sendStartScrapingWithRetry(tabId, query, knownLeads);
+    sendStartScrapingWithRetry(tabId, query, knownLeads, limit);
   }, 15000);
 
   chrome.tabs.update(tabId, { url: targetUrl }, () => {
@@ -627,8 +629,8 @@ export { Button, buttonVariants }
 </file>
 
 <file path="src/components/SearchDetailView.tsx">
-import { useState, useMemo } from 'react';
-import { ArrowLeft, Trash2, Search, X, Download } from 'lucide-react';
+import { useState, useMemo, useRef } from 'react';
+import { ArrowLeft, Trash2, Search, X, Download, Upload } from 'lucide-react';
 import type { Lead, SearchGroup } from '@/types/lead';
 import { LeadCard } from './LeadCard';
 
@@ -640,6 +642,7 @@ interface SearchDetailViewProps {
   onExportCSV: (group: SearchGroup) => void;
   onExportXML: (group: SearchGroup) => void;
   onSelectLead: (lead: Lead) => void;
+  onImportCSV?: (file: File, groupId: string) => void;
 }
 
 function formatRelativeTime(timestamp: number): string {
@@ -663,9 +666,11 @@ export function SearchDetailView({
   onExportCSV,
   onExportXML,
   onSelectLead,
+  onImportCSV,
 }: SearchDetailViewProps) {
   const [filterText, setFilterText] = useState('');
   const [filterNoWebsiteOnly, setFilterNoWebsiteOnly] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const noWebsiteCount = useMemo(
     () => group.leads.filter((l) => !l.website).length,
@@ -801,8 +806,30 @@ export function SearchDetailView({
         )}
       </div>
 
-      {/* 4. Fixed Export Footer */}
+      {/* 4. Fixed Export & Import Footer */}
       <div className="p-3 border-t border-zinc-800/80 bg-surface/90 flex items-center gap-2 shrink-0">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".csv"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file && onImportCSV) {
+              onImportCSV(file, group.id);
+            }
+            e.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="h-9 px-3 rounded-xl bg-surface-alt hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 hover:text-white font-medium flex items-center justify-center gap-1.5 transition-all duration-150 shadow-xs shrink-0 cursor-pointer"
+          title="Import external or backup CSV leads directly into this search group"
+        >
+          <Upload className="h-3.5 w-3.5 text-zinc-400" />
+          <span>Import CSV</span>
+        </button>
         <button
           type="button"
           onClick={() => onExportCSV(group)}
@@ -987,6 +1014,99 @@ export function extractFacebook(url: string): string | undefined {
     // ignore URL parsing error
   }
   return undefined;
+}
+
+export function extractInstagram(url: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    let target = url.trim();
+    if (!/^https?:\/\//i.test(target)) {
+      target = 'https://' + target;
+    }
+    const parsed = new URL(target);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'instagram.com' || host.endsWith('.instagram.com')) {
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (segments.length === 0) return undefined;
+      const first = segments[0].toLowerCase();
+      const excluded = ['p', 'reel', 'reels', 'stories', 'explore', 'accounts', 'share', 'direct', 'about', 'legal'];
+      if (excluded.includes(first)) return undefined;
+      return url;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+export function extractLinkedIn(url: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    let target = url.trim();
+    if (!/^https?:\/\//i.test(target)) {
+      target = 'https://' + target;
+    }
+    const parsed = new URL(target);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) {
+      const path = parsed.pathname.toLowerCase();
+      if (path.includes('/share') || path.includes('/sharing')) {
+        return undefined;
+      }
+      const segments = parsed.pathname.split('/').filter(Boolean);
+      if (segments.length === 0) return undefined;
+      const first = segments[0].toLowerCase();
+      if (['share', 'sharing', 'feed', 'login', 'signup'].includes(first)) {
+        return undefined;
+      }
+      return url;
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+export function extractWhatsApp(url: string): string | undefined {
+  if (!url) return undefined;
+  try {
+    let target = url.trim();
+    if (!/^https?:\/\//i.test(target)) {
+      target = 'https://' + target;
+    }
+    const parsed = new URL(target);
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'wa.me' || host.endsWith('.wa.me')) {
+      const digits = parsed.pathname.replace(/^\//, '').split(/[/?#]/)[0].replace(/\D/g, '');
+      if (digits.length >= 7) {
+        return `https://wa.me/${digits}`;
+      }
+    }
+    if (host.includes('whatsapp.com')) {
+      const phoneParam = parsed.searchParams.get('phone') || '';
+      const digits = phoneParam.replace(/\D/g, '');
+      if (digits.length >= 7) {
+        return `https://wa.me/${digits}`;
+      }
+      const pathDigits = parsed.pathname.replace(/\D/g, '');
+      if (pathDigits.length >= 7) {
+        return `https://wa.me/${pathDigits}`;
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return undefined;
+}
+
+export function isAnySocialProfile(url: string): boolean {
+  if (!url) return false;
+  return Boolean(
+    extractFacebook(url) ||
+    extractInstagram(url) ||
+    extractLinkedIn(url) ||
+    extractWhatsApp(url)
+  );
 }
 </file>
 
@@ -1326,7 +1446,7 @@ export function Header({ platform, platformColor }: HeaderProps) {
 <file path="src/components/LeadDetailModal.tsx">
 import { useState, useRef, useEffect } from 'react';
 import { Dialog } from '@base-ui/react';
-import { X, Phone, Mail, Globe, MapPin, Copy, Check, ExternalLink, Sparkles } from 'lucide-react';
+import { X, Phone, Mail, Globe, MapPin, Copy, Check, ExternalLink, Sparkles, MessageSquare } from 'lucide-react';
 import type { Lead } from '@/types/lead';
 
 interface LeadDetailModalProps {
@@ -1344,16 +1464,36 @@ interface CopyFieldRowProps {
 
 function FacebookIcon({ className }: { className?: string }) {
   return (
-    <svg
-      className={className}
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="2"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
       <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />
+    </svg>
+  );
+}
+
+function InstagramIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+      <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+    </svg>
+  );
+}
+
+function LinkedInIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z" />
+      <rect x="2" y="9" width="4" height="12" />
+      <circle cx="4" cy="4" r="2" />
+    </svg>
+  );
+}
+
+function WhatsAppIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
     </svg>
   );
 }
@@ -1451,13 +1591,34 @@ function CopyFieldRow({ icon: Icon, label, value, isUrl }: CopyFieldRowProps) {
 }
 
 export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps) {
+  const sanitizedPhone = (lead?.whatsapp || lead?.phone || '').replace(/\D/g, '');
+  const [pitchText, setPitchText] = useState('');
+
+  useEffect(() => {
+    if (!lead) return;
+    const defaultPitch = !lead.website
+      ? `Hi ${lead.name}, I came across your business listing on Google Maps. I noticed you don't have an active website yet. We help local businesses build high-converting websites to get more customers. Would you be open to a quick chat?`
+      : `Hi ${lead.name}, I came across your business listing on Google Maps. We help local businesses upgrade their online presence and get more customers. Would you be open to a quick chat?`;
+    setPitchText(defaultPitch);
+  }, [lead]);
+
   if (!lead) return null;
+
+  const handleSendWhatsApp = () => {
+    if (!sanitizedPhone) return;
+    const url = `https://wa.me/${sanitizedPhone}?text=${encodeURIComponent(pitchText)}`;
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+      chrome.tabs.create({ url });
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+  };
 
   return (
     <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs animate-in fade-in" />
-        <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-4 max-h-[90vh] overflow-y-auto">
+        <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5 max-h-[90vh] overflow-y-auto">
           {/* Header */}
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1 min-w-0 flex-1">
@@ -1492,6 +1653,36 @@ export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps)
             </div>
           )}
 
+          {/* 1-Click WhatsApp Pitch Generator */}
+          {sanitizedPhone.length >= 7 && (
+            <div className="bg-surface-alt border border-border/80 rounded-xl p-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
+                  <MessageSquare className="h-3.5 w-3.5 text-[#25D366]" />
+                  <span>Quick Outreach Pitch</span>
+                </div>
+                <span className="text-[10px] text-zinc-500 font-mono">+{sanitizedPhone}</span>
+              </div>
+
+              <textarea
+                rows={3}
+                value={pitchText}
+                onChange={(e) => setPitchText(e.target.value)}
+                className="w-full rounded-lg bg-input border border-border/60 p-2 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-[#25D366]/60 focus:ring-1 focus:ring-[#25D366]/30 resize-none font-sans leading-relaxed"
+                placeholder="Type outreach pitch message..."
+              />
+
+              <button
+                type="button"
+                onClick={handleSendWhatsApp}
+                className="w-full h-8.5 rounded-lg bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.99] text-black font-bold text-xs flex items-center justify-center gap-1.5 transition-all duration-150 shadow-xs cursor-pointer"
+              >
+                <WhatsAppIcon className="h-3.5 w-3.5" />
+                <span>Send Pitch via WhatsApp</span>
+              </button>
+            </div>
+          )}
+
           {/* Contact Fields */}
           <div className="flex flex-col gap-2">
             <CopyFieldRow icon={Phone} label="Phone" value={lead.phone} />
@@ -1499,6 +1690,15 @@ export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps)
             <CopyFieldRow icon={Globe} label="Website" value={lead.website} isUrl />
             {lead.facebook && (
               <CopyFieldRow icon={FacebookIcon} label="Facebook" value={lead.facebook} isUrl />
+            )}
+            {lead.instagram && (
+              <CopyFieldRow icon={InstagramIcon} label="Instagram" value={lead.instagram} isUrl />
+            )}
+            {lead.linkedin && (
+              <CopyFieldRow icon={LinkedInIcon} label="LinkedIn" value={lead.linkedin} isUrl />
+            )}
+            {lead.whatsapp && (
+              <CopyFieldRow icon={WhatsAppIcon} label="WhatsApp" value={lead.whatsapp} isUrl />
             )}
             <CopyFieldRow icon={MapPin} label="Address" value={lead.address} />
           </div>
@@ -1511,7 +1711,7 @@ export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps)
 
 <file path="src/components/SearchControls.tsx">
 import { Search, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
-import type { Status } from '@/types/lead';
+import type { Status, ExtractionLimit } from '@/types/lead';
 
 interface SearchControlsProps {
   query: string;
@@ -1520,8 +1720,10 @@ interface SearchControlsProps {
   status: Status;
   errorMsg: string;
   leadsCount: number;
-  handleStart: () => void;
+  handleStart: (limitOverride?: ExtractionLimit) => void;
   handleStop: () => void;
+  limit?: ExtractionLimit;
+  setLimit?: (limit: ExtractionLimit) => void;
 }
 
 export function SearchControls({
@@ -1533,9 +1735,37 @@ export function SearchControls({
   leadsCount,
   handleStart,
   handleStop,
+  limit = 50,
+  setLimit,
 }: SearchControlsProps) {
+  const limitOptions: ExtractionLimit[] = [25, 50, 100, 0];
+
   return (
-    <div className="px-5 pt-4 flex flex-col gap-3">
+    <div className="px-5 pt-3.5 flex flex-col gap-2.5">
+      {/* Target limit safeguard selector */}
+      <div className="flex items-center justify-between text-xs">
+        <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
+          Target Limit
+        </span>
+        <div className="flex items-center bg-surface border border-zinc-800 rounded-lg p-0.5 text-[11px]">
+          {limitOptions.map((opt) => (
+            <button
+              key={opt}
+              type="button"
+              disabled={isExtracting}
+              onClick={() => setLimit?.(opt)}
+              className={`px-2.5 py-0.5 rounded-md font-medium transition-all duration-150 ${
+                limit === opt
+                  ? 'bg-brand text-black font-bold shadow-xs'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              } disabled:opacity-40 disabled:cursor-not-allowed`}
+            >
+              {opt === 0 ? 'All' : opt}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Matte dark search field */}
       <div className="relative">
         <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
@@ -1553,7 +1783,7 @@ export function SearchControls({
       {/* Action buttons */}
       {!isExtracting ? (
         <button
-          onClick={handleStart}
+          onClick={() => handleStart()}
           disabled={!query.trim()}
           className="w-full h-11 rounded-xl bg-brand text-black font-bold text-sm flex items-center justify-center gap-2 hover:bg-brand-hover active:scale-[0.99] disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-brand transition-all duration-150 shadow-md shadow-brand/10"
         >
@@ -1598,8 +1828,9 @@ export function SearchControls({
 
 <file path="src/hooks/useExtraction.ts">
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import type { SearchGroup, Status, ExtractionStatusResponse } from '@/types/lead';
+import type { SearchGroup, Status, ExtractionStatusResponse, ExtractionLimit } from '@/types/lead';
 import { sendMessageWithRetry } from '@/lib/messaging';
+import { parseLeadsFromCsv } from '@/lib/exporters';
 
 export type ActiveView =
   | { name: 'HOME' }
@@ -1621,6 +1852,28 @@ export function useExtraction() {
   const [currentView, setCurrentView] = useState<ActiveView>({ name: 'HOME' });
   const [platform, setPlatform] = useState('Unknown');
   const [tabId, setTabId] = useState<number | null>(null);
+
+  const [limit, setLimit] = useState<ExtractionLimit>(() => {
+    try {
+      const s = localStorage.getItem('lead_scraper_limit');
+      if (s !== null) {
+        const val = Number(s);
+        if ([25, 50, 100, 0].includes(val)) return val as ExtractionLimit;
+      }
+    } catch {
+      /* ignore */
+    }
+    return 50;
+  });
+
+  const updateLimit = useCallback((newLimit: ExtractionLimit) => {
+    setLimit(newLimit);
+    try {
+      localStorage.setItem('lead_scraper_limit', String(newLimit));
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const pendingGroupQueryRef = useRef<string>('');
 
@@ -1737,9 +1990,10 @@ export function useExtraction() {
   }, []);
 
   // ── Start extraction (Auto-route to Search Detail View) ───────────────────
-  const handleStart = () => {
+  const handleStart = (limitOverride?: ExtractionLimit) => {
     if (!query.trim()) return;
     const trimmed = query.trim();
+    const effectiveLimit = limitOverride !== undefined ? limitOverride : limit;
     setStatus('extracting');
     setErrorMsg('');
     pendingGroupQueryRef.current = trimmed;
@@ -1755,7 +2009,7 @@ export function useExtraction() {
 
     const sendStartCmd = (targetTabId: number) => {
       sendMessageWithRetry(
-        { type: 'START_SEARCH', query: trimmed, tabId: targetTabId },
+        { type: 'START_SEARCH', query: trimmed, tabId: targetTabId, limit: effectiveLimit },
         (res) => {
           if (!res) {
             setStatus('error');
@@ -1789,6 +2043,55 @@ export function useExtraction() {
     setStatus('idle');
     if (tabId) {
       sendMessageWithRetry({ type: 'STOP_SEARCH', tabId });
+    }
+  };
+
+  // ── Import leads from CSV ────────────────────────────────────────────────
+  const handleImportCSV = async (file: File, targetGroupId?: string): Promise<boolean> => {
+    try {
+      const text = await file.text();
+      const parsed = parseLeadsFromCsv(text);
+      if (parsed.length === 0) {
+        alert('No valid leads found in CSV. Please verify column headers (Name is required).');
+        return false;
+      }
+
+      const defaultGroupName = file.name.replace(/\.[^/.]+$/, '').trim() || 'Imported Leads';
+      let chosenGroupName = defaultGroupName;
+
+      if (!targetGroupId) {
+        const inputName = window.prompt('Enter Search Group name for imported leads:', defaultGroupName);
+        if (inputName === null) {
+          return false; // User cancelled
+        }
+        chosenGroupName = inputName.trim() || defaultGroupName;
+      }
+
+      return new Promise<boolean>((resolve) => {
+        sendMessageWithRetry(
+          {
+            type: 'IMPORT_LEADS',
+            leads: parsed,
+            groupName: chosenGroupName,
+            groupId: targetGroupId,
+          },
+          (res) => {
+            if (res?.searchGroups) {
+              updateGroups(res.searchGroups);
+              if (res.targetGroupId) {
+                setCurrentView({ name: 'GROUP_DETAIL', groupId: res.targetGroupId });
+              }
+            } else {
+              refreshSearchGroups();
+            }
+            resolve(true);
+          }
+        );
+      });
+    } catch (err: any) {
+      console.error('Failed to import CSV:', err);
+      alert('Failed to parse CSV file: ' + (err?.message || err));
+      return false;
     }
   };
 
@@ -1874,6 +2177,9 @@ export function useExtraction() {
     activeGroupLeadsCount,
     handleStart,
     handleStop,
+    limit,
+    setLimit: updateLimit,
+    handleImportCSV,
     handleDeleteLead,
     handleDeleteSearchGroup,
     handleExportGroupCSV,
@@ -1885,15 +2191,150 @@ export function useExtraction() {
 
 <file path="src/lib/exporters.ts">
 import type { Lead } from '@/types/lead';
+import { generateLeadId } from '@/types/lead';
+
+export function parseCsvRows(csvText: string): string[][] {
+  const text = csvText.replace(/^\uFEFF/, '');
+  const rows: string[][] = [];
+  let currentRow: string[] = [];
+  let currentCell = '';
+  let insideQuotes = false;
+  let i = 0;
+
+  while (i < text.length) {
+    const char = text[i];
+
+    if (insideQuotes) {
+      if (char === '"') {
+        if (i + 1 < text.length && text[i + 1] === '"') {
+          // Escaped quote
+          currentCell += '"';
+          i += 2;
+          continue;
+        } else {
+          // Closing quote
+          insideQuotes = false;
+          i++;
+          continue;
+        }
+      } else {
+        currentCell += char;
+        i++;
+        continue;
+      }
+    } else {
+      if (char === '"') {
+        insideQuotes = true;
+        i++;
+        continue;
+      } else if (char === ',') {
+        currentRow.push(currentCell.trim());
+        currentCell = '';
+        i++;
+        continue;
+      } else if (char === '\r') {
+        if (i + 1 < text.length && text[i + 1] === '\n') {
+          i++;
+        }
+        currentRow.push(currentCell.trim());
+        rows.push(currentRow);
+        currentRow = [];
+        currentCell = '';
+        i++;
+        continue;
+      } else if (char === '\n') {
+        currentRow.push(currentCell.trim());
+        rows.push(currentRow);
+        currentRow = [];
+        currentCell = '';
+        i++;
+        continue;
+      } else {
+        currentCell += char;
+        i++;
+        continue;
+      }
+    }
+  }
+
+  if (currentCell.length > 0 || currentRow.length > 0) {
+    currentRow.push(currentCell.trim());
+    rows.push(currentRow);
+  }
+
+  return rows.filter((r) => r.some((cell) => cell.length > 0));
+}
+
+export function parseLeadsFromCsv(csvText: string): Lead[] {
+  const rows = parseCsvRows(csvText);
+  if (rows.length < 2) return [];
+
+  const headers = rows[0].map((h) => h.trim().toLowerCase());
+  const colIndex = {
+    source: headers.indexOf('source'),
+    name: headers.indexOf('name'),
+    phone: headers.indexOf('phone'),
+    email: headers.indexOf('email'),
+    website: headers.indexOf('website'),
+    address: headers.indexOf('address'),
+    facebook: headers.indexOf('facebook'),
+    instagram: headers.indexOf('instagram'),
+    linkedin: headers.indexOf('linkedin'),
+    whatsapp: headers.indexOf('whatsapp'),
+  };
+
+  const leads: Lead[] = [];
+  for (let r = 1; r < rows.length; r++) {
+    const row = rows[r];
+    const getVal = (idx: number) => (idx !== -1 && row[idx] !== undefined ? row[idx].trim() : '');
+
+    const name = getVal(colIndex.name);
+    if (!name) continue;
+
+    const lead: Lead = {
+      id: generateLeadId(),
+      source: getVal(colIndex.source) || 'CSV Import',
+      name,
+      phone: getVal(colIndex.phone),
+      email: getVal(colIndex.email),
+      website: getVal(colIndex.website),
+      address: getVal(colIndex.address) || undefined,
+      facebook: getVal(colIndex.facebook) || undefined,
+      instagram: getVal(colIndex.instagram) || undefined,
+      linkedin: getVal(colIndex.linkedin) || undefined,
+      whatsapp: getVal(colIndex.whatsapp) || undefined,
+    };
+    leads.push(lead);
+  }
+
+  return leads;
+}
 
 export function generateCsv(leads: Lead[]): string {
   const rows = leads.map((l) =>
-    [l.source, l.name, l.phone, l.email, l.website, l.address ?? '', l.facebook ?? '']
+    [
+      l.source,
+      l.name,
+      l.phone,
+      l.email,
+      l.website,
+      l.address ?? '',
+      l.facebook ?? '',
+      l.instagram ?? '',
+      l.linkedin ?? '',
+      l.whatsapp ?? '',
+    ]
       .map((v) => `"${(v || '').replace(/"/g, '""')}"`)
       .join(',')
   );
   // \uFEFF is UTF-8 Byte Order Mark for proper rendering in Excel
-  return '\uFEFF' + ['Source,Name,Phone,Email,Website,Address,Facebook', ...rows].join('\r\n');
+  return (
+    '\uFEFF' +
+    [
+      'Source,Name,Phone,Email,Website,Address,Facebook,Instagram,LinkedIn,WhatsApp',
+      ...rows,
+    ].join('\r\n')
+  );
 }
 
 export function generateXml(leads: Lead[]): string {
@@ -1907,6 +2348,9 @@ export function generateXml(leads: Lead[]): string {
     xml += `    <phone>${x(l.phone)}</phone>\n    <email>${x(l.email)}</email>\n`;
     xml += `    <website>${x(l.website)}</website>\n    <address>${x(l.address ?? '')}</address>\n`;
     xml += `    <facebook>${x(l.facebook ?? '')}</facebook>\n`;
+    xml += `    <instagram>${x(l.instagram ?? '')}</instagram>\n`;
+    xml += `    <linkedin>${x(l.linkedin ?? '')}</linkedin>\n`;
+    xml += `    <whatsapp>${x(l.whatsapp ?? '')}</whatsapp>\n`;
     xml += `  </lead>\n`;
   }
   xml += '</leads>';
@@ -1975,25 +2419,25 @@ import assert from 'node:assert';
 
 // Realistic 20 places dataset based on live Mirpur 10 pet shop searches
 const rawPlaces = [
-  { name: 'Pet Bangla', ftid: '0x3755c129e0ef61e5:0x6a7eec6a7b7d6fa2', phone: '01784000999', website: 'http://www.petbangla.com/', address: 'House 12, Road 10, Block C, Mirpur 10, Dhaka 1216' },
+  { name: 'Pet Bangla', ftid: '0x3755c129e0ef61e5:0x6a7eec6a7b7d6fa2', phone: '01784000999', website: 'http://www.petbangla.com/', address: 'House 12, Road 10, Block C, Mirpur 10, Dhaka 1216', whatsapp: 'https://wa.me/8801784000999' },
   { name: 'Mirpur Pet Hospital & Shop', ftid: '0x3755c0bb12345678:0x123456789abcdef0', phone: '01711223344', website: 'https://mirpurpethospital.com', address: 'Plot 4, Main Road, Mirpur 10, Dhaka' },
-  { name: 'Dhaka Bird & Pet House', ftid: '0x3755c11122223333:0x4444555566667777', phone: '01911998877', website: 'https://www.facebook.com/dhakabirdhouse', address: 'Mirpur 10 Roundabout, Dhaka' },
+  { name: 'Dhaka Bird & Pet House', ftid: '0x3755c11122223333:0x4444555566667777', phone: '01911998877', website: 'https://www.facebook.com/dhakabirdhouse', address: 'Mirpur 10 Roundabout, Dhaka', whatsapp: 'https://wa.me/8801911998877' },
   { name: 'পেট কেয়ার মিরপুর', ftid: '0x3755c44455556666:0x7777888899990000', phone: '01822334455', website: '', address: 'রোড ১০, মিরপুর ১০, ঢাকা' },
   { name: 'Aquarium & Birds Zone', ftid: '0x3755caabbccddeef:0x0011223344556677', phone: '01733445566', website: 'https://aquariumzonebd.com', address: 'Block D, Mirpur 10' },
   { name: 'Animal Care Clinic & Pets', ftid: '0x3755c10020030040:0x5006007008009000', phone: '01655667788', website: 'https://fb.com/animalcaremirpur', address: 'Section 10, Mirpur, Dhaka' },
-  { name: 'Green Pet Shop', ftid: '0x3755c22233344455:0x6667778889990001', phone: '01511223344', website: '', address: 'Lane 5, Mirpur 10' },
-  { name: 'Royal Paws Pet Shop', ftid: '0x3755c33344455566:0x7778889990001112', phone: '01799887766', website: 'https://royalpawsbd.com', address: 'Mirpur 10 Bus Stand Area' },
+  { name: 'Green Pet Shop', ftid: '0x3755c22233344455:0x6667778889990001', phone: '01511223344', website: 'https://www.instagram.com/greenpetshop', address: 'Lane 5, Mirpur 10' },
+  { name: 'Royal Paws Pet Shop', ftid: '0x3755c33344455566:0x7778889990001112', phone: '01799887766', website: 'https://royalpawsbd.com', address: 'Mirpur 10 Bus Stand Area', instagram: 'https://instagram.com/royalpawsbd' },
   { name: 'City Pet Corner', ftid: '0x3755c44455566677:0x8889990001112223', phone: '01877665544', website: 'https://facebook.com/citypetcorner', address: 'Opposite to Fire Service, Mirpur 10' },
-  { name: 'পাখি ও কবুতর গ্যালারি', ftid: '0x3755c55566677788:0x9990001112223334', phone: '01955443322', website: '', address: 'বেনারসি পল্লী রোড, মিরপুর ১০' },
+  { name: 'পাখি ও কবুতর গ্যালারি', ftid: '0x3755c55566677788:0x9990001112223334', phone: '01955443322', website: 'https://wa.me/8801955443322', address: 'বেনারসি পল্লী রোড, মিরপুর ১০' },
   { name: 'Pet Paradise Mirpur', ftid: '0x3755c66677788899:0x0001112223334445', phone: '01744332211', website: 'https://petparadise.com.bd', address: 'Road 6, Block B, Mirpur 10' },
-  { name: 'Super Pet Mart', ftid: '0x3755c77788899900:0x1112223334445556', phone: '01633221100', website: 'https://superpetmart.com', address: 'Senpara Parbata, Mirpur 10' },
+  { name: 'Super Pet Mart', ftid: '0x3755c77788899900:0x1112223334445556', phone: '01633221100', website: 'https://superpetmart.com', address: 'Senpara Parbata, Mirpur 10', instagram: 'https://instagram.com/superpetmart' },
   { name: 'Cat & Dog World BD', ftid: '0x3755c88899900011:0x2223334445556667', phone: '01522110099', website: 'https://m.facebook.com/catdogworldbd', address: 'Avenue 1, Mirpur 10' },
   { name: 'Mirpur Fish & Aquarium Center', ftid: '0x3755c99900011122:0x3334445556667778', phone: '01712345678', website: '', address: 'Stadium Market, Mirpur 10' },
   { name: 'Vet & Pet Solution', ftid: '0x3755c00011122233:0x4445556667778889', phone: '01823456789', website: 'https://vetpetsolution.org', address: 'Kazipara / Mirpur 10 connector' },
   { name: 'Pawsome BD', ftid: '0x3755c11100022299:0x5556667778889990', phone: '01934567890', website: 'https://pawsomebd.com', address: 'Block C, Mirpur 10' },
   { name: 'দেশী পেটস মার্ট', ftid: '0x3755c22200033388:0x6667778889990001', phone: '01745678901', website: '', address: 'মিরপুর ১০ গোলচত্বর' },
   { name: 'Mirpur Exotic Pets', ftid: '0x3755c33300044477:0x7778889990001112', phone: '01656789012', website: 'https://facebook.com/mirpurexoticpets', address: 'Road 14, Sector 10' },
-  { name: 'Happy Tails BD', ftid: '0x3755c44400055566:0x8889990001112223', phone: '01567890123', website: 'https://happytails.com.bd', address: 'Near Metro Rail Station Mirpur 10' },
+  { name: 'Happy Tails BD', ftid: '0x3755c44400055566:0x8889990001112223', phone: '01567890123', website: 'https://happytails.com.bd', address: 'Near Metro Rail Station Mirpur 10', linkedin: 'https://linkedin.com/company/happytailsbd' },
   { name: 'Love For Pets Mirpur', ftid: '0x3755c55500066655:0x9990001112223334', phone: '01778901234', website: 'https://loveforpetsbd.com', address: 'Main Road 3, Mirpur 10' },
 ];
 
@@ -2042,7 +2486,13 @@ import {
   clearSearchGroups,
   setExtractionStatus,
 } from '../src/background/storage.ts';
-import { extractFacebook } from '../src/lib/url.ts';
+import {
+  extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
+} from '../src/lib/url.ts';
 
 console.log('--- Simulating 20-Lead Scraper Run ---');
 await clearSearchGroups();
@@ -2058,16 +2508,24 @@ for (const place of rawPlaces) {
     ...(place.website ? ['authority'] : []),
   ];
 
-  const isFb = Boolean(extractFacebook(place.website));
+  const isSocial = isAnySocialProfile(place.website);
+  const fb = extractFacebook(place.website) || place.facebook;
+  const ig = extractInstagram(place.website) || place.instagram;
+  const li = extractLinkedIn(place.website) || place.linkedin;
+  const wa = extractWhatsApp(place.website) || place.whatsapp;
+
   const lead = {
     id: '',
     source: 'Google Maps',
     name: place.name,
     phone: place.phone,
     email: '',
-    website: isFb ? '' : place.website,
+    website: isSocial ? '' : place.website,
     address: place.address,
-    facebook: isFb ? place.website : undefined,
+    ...(fb ? { facebook: fb } : {}),
+    ...(ig ? { instagram: ig } : {}),
+    ...(li ? { linkedin: li } : {}),
+    ...(wa ? { whatsapp: wa } : {}),
     searchQuery: 'mirpur 10 pet shop',
   };
 
@@ -2100,25 +2558,30 @@ assert.strictEqual(savedLeads.length, 20, 'Should have exactly 20 leads saved in
 // Verify accuracy
 let withWebsite = 0;
 let withFacebook = 0;
+let withInstagram = 0;
+let withLinkedIn = 0;
+let withWhatsApp = 0;
 let withAddress = 0;
 let noWebsite = 0;
 
 for (let i = 0; i < savedLeads.length; i++) {
   const saved = savedLeads[i];
   const orig = rawPlaces[i];
-  const isFb = Boolean(extractFacebook(orig.website));
+  const isSocial = isAnySocialProfile(orig.website);
 
   assert.ok(saved.id, 'Every lead must have an assigned id');
   assert.strictEqual(saved.name, orig.name);
   assert.strictEqual(saved.phone, orig.phone);
-  assert.strictEqual(saved.website, isFb ? '' : orig.website);
-  assert.strictEqual(saved.facebook, isFb ? orig.website : undefined);
+  assert.strictEqual(saved.website, isSocial ? '' : orig.website);
   assert.strictEqual(saved.address, orig.address);
 
   if (saved.website) withWebsite++;
   else noWebsite++;
 
   if (saved.facebook) withFacebook++;
+  if (saved.instagram) withInstagram++;
+  if (saved.linkedin) withLinkedIn++;
+  if (saved.whatsapp) withWhatsApp++;
   if (saved.address) withAddress++;
 }
 
@@ -2126,26 +2589,40 @@ console.log(`Results from 20 leads check:`);
 console.log(`- Total saved leads: ${savedLeads.length} / 20`);
 console.log(`- Leads with address: ${withAddress} (100%)`);
 console.log(`- Leads with website: ${withWebsite} (10/20 = 50%)`);
-console.log(`- Leads with Facebook detected: ${withFacebook} (5/20)`);
 console.log(`- Leads without website (prospects): ${noWebsite} (10/20 = 50%)`);
+console.log(`- Leads with Facebook detected: ${withFacebook} (5/20)`);
+console.log(`- Leads with Instagram detected: ${withInstagram} (3/20)`);
+console.log(`- Leads with LinkedIn detected: ${withLinkedIn} (1/20)`);
+console.log(`- Leads with WhatsApp detected: ${withWhatsApp} (3/20)`);
 
 assert.strictEqual(withWebsite, 10, 'Should have exactly 10 standalone websites');
-assert.strictEqual(noWebsite, 10, 'Should have exactly 10 prospects without website (5 none + 5 FB only)');
+assert.strictEqual(noWebsite, 10, 'Should have exactly 10 prospects without website');
 assert.strictEqual(withFacebook, 5, 'Should have exactly 5 facebook links');
+assert.strictEqual(withInstagram, 3, 'Should have exactly 3 instagram links');
+assert.strictEqual(withLinkedIn, 1, 'Should have exactly 1 linkedin link');
+assert.strictEqual(withWhatsApp, 3, 'Should have exactly 3 whatsapp links');
 
 // Verify re-run without clearing: duplicate merge test
 console.log('--- Testing re-run without clearing ---');
 for (const place of rawPlaces) {
-  const isFb = Boolean(extractFacebook(place.website));
+  const isSocial = isAnySocialProfile(place.website);
+  const fb = extractFacebook(place.website) || place.facebook;
+  const ig = extractInstagram(place.website) || place.instagram;
+  const li = extractLinkedIn(place.website) || place.linkedin;
+  const wa = extractWhatsApp(place.website) || place.whatsapp;
+
   const res = await enqueueSaveLead({
     id: '',
     source: 'Google Maps',
     name: place.name,
     phone: place.phone,
     email: 'newemail@example.com', // simulate email discovered
-    website: isFb ? '' : place.website,
+    website: isSocial ? '' : place.website,
     address: place.address,
-    facebook: isFb ? place.website : undefined,
+    ...(fb ? { facebook: fb } : {}),
+    ...(ig ? { instagram: ig } : {}),
+    ...(li ? { linkedin: li } : {}),
+    ...(wa ? { whatsapp: wa } : {}),
     searchQuery: 'mirpur 10 pet shop',
   });
   assert.strictEqual(res.status, 'merged');
@@ -2158,6 +2635,7 @@ assert.strictEqual(leadsAfterRerun.length, 20, 'Lead count must not increase on 
 assert.strictEqual(leadsAfterRerun[0].email, 'newemail@example.com', 'Empty field should be merged');
 assert.strictEqual(leadsAfterRerun[2].website, '', 'Facebook-only leads must retain empty website after merge');
 assert.strictEqual(leadsAfterRerun[2].facebook, 'https://www.facebook.com/dhakabirdhouse', 'Facebook link must be preserved on merge');
+assert.strictEqual(leadsAfterRerun[2].whatsapp, 'https://wa.me/8801911998877', 'WhatsApp link must be preserved on merge');
 
 console.log('20-lead benchmark test completed successfully!');
 </file>
@@ -2173,6 +2651,10 @@ class MockElement {
     this.children = [];
     this.parentElement = parent;
     this.textContent = attrs.textContent || '';
+  }
+
+  get href() {
+    return this.attrs.href || this.getAttribute('href') || '';
   }
 
   getAttribute(name) {
@@ -2201,6 +2683,7 @@ class MockElement {
       if (selector === '[role="feed"]' && el.getAttribute('role') === 'feed') return true;
       if (selector === '[data-item-id]' && el.getAttribute('data-item-id') !== null) return true;
       if (selector === 'h1' && el.tagName === 'H1') return true;
+      if (selector === 'a[href]' && el.tagName === 'A' && (el.getAttribute('href') !== null || el.attrs.href !== undefined)) return true;
       if (selector.includes('data-item-id="address"') && el.getAttribute('data-item-id') === 'address') return true;
       if (selector.includes('data-item-id="authority"') && el.getAttribute('data-item-id') === 'authority') return true;
       if (selector.includes('data-item-id^="phone:tel:"') && (el.getAttribute('data-item-id') || '').startsWith('phone:tel:')) return true;
@@ -2317,6 +2800,38 @@ assert.strictEqual(fbLead.website, '', 'Facebook link must leave website empty')
 assert.strictEqual(fbLead.facebook, 'https://www.facebook.com/petfacebookshop');
 assert.ok(fbLead.id, 'fbLead must have an id');
 
+console.log('Testing extractFromDetailPanel with multiple social anchors...');
+const multiPane = new MockElement('div', { role: 'main', 'aria-label': 'Mirpur Pet Hub' });
+const multiH1 = new MockElement('h1', { textContent: 'Mirpur Pet Hub' });
+const igAnchor = new MockElement('a', {
+  href: 'https://www.instagram.com/mirpurpethub',
+});
+const liAnchor = new MockElement('a', {
+  href: 'https://www.linkedin.com/company/mirpurpethub',
+});
+const waAnchor = new MockElement('a', {
+  href: 'https://wa.me/8801700000000',
+});
+const webLink = new MockElement('a', {
+  'data-item-id': 'authority',
+  href: 'https://mirpurpethub.com',
+  'aria-label': 'Website: mirpurpethub.com',
+});
+
+multiPane.appendChild(multiH1);
+multiPane.appendChild(webLink);
+multiPane.appendChild(igAnchor);
+multiPane.appendChild(liAnchor);
+multiPane.appendChild(waAnchor);
+
+const multiLead = extractFromDetailPanel(multiPane);
+assert.strictEqual(multiLead.name, 'Mirpur Pet Hub');
+assert.strictEqual(multiLead.website, 'https://mirpurpethub.com', 'Regular authority link is website');
+assert.strictEqual(multiLead.instagram, 'https://www.instagram.com/mirpurpethub');
+assert.strictEqual(multiLead.linkedin, 'https://www.linkedin.com/company/mirpurpethub');
+assert.strictEqual(multiLead.whatsapp, 'https://wa.me/8801700000000');
+assert.ok(multiLead.id, 'multiLead must have an id');
+
 console.log('DOM simulation test passed successfully!');
 </file>
 
@@ -2329,6 +2844,7 @@ console.log('DOM simulation test passed successfully!');
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "test": "node --loader ./tests/alias-loader.mjs tests/test_units.mjs && node --loader ./tests/alias-loader.mjs tests/test_20_leads_simulation.mjs && node --loader ./tests/alias-loader.mjs tests/test_dom_simulation.mjs",
     "lint": "eslint .",
     "preview": "vite preview"
   },
@@ -2426,6 +2942,9 @@ export interface Lead {
   website: string;
   address?: string;
   facebook?: string;
+  instagram?: string;
+  linkedin?: string;
+  whatsapp?: string;
   searchQuery?: string;
 }
 
@@ -2450,10 +2969,14 @@ export function generateLeadId(): string {
   return `lead-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+export type ExtractionLimit = 25 | 50 | 100 | 0; // 0 = Unlimited
+
 export interface ExtractionStatus {
   isExtracting: boolean;
   activeQuery: string;
   activeTabId: number | null;
+  limit?: ExtractionLimit;
+  collectedInSession?: number;
 }
 
 export type ExtractionStatusResponse = ExtractionStatus;
@@ -2462,6 +2985,8 @@ export const DEFAULT_EXTRACTION_STATUS: ExtractionStatus = {
   isExtracting: false,
   activeQuery: '',
   activeTabId: null,
+  limit: 0,
+  collectedInSession: 0,
 };
 
 export type Status = 'idle' | 'extracting' | 'done' | 'error';
@@ -2480,10 +3005,11 @@ import {
   setExtractionStatus,
   enqueueSaveLead,
   getKnownLeadsForQuery,
+  importLeads,
 } from './storage';
 import { navigateTabAndScrape, sendStartScrapingWithRetry } from './navigation';
 
-export type { Lead, SearchGroup, KnownLeads, ExtractionStatus } from '@/types/lead';
+export type { Lead, SearchGroup, KnownLeads, ExtractionStatus, ExtractionLimit } from '@/types/lead';
 
 // ── Tab Lifecycle Cleanups ───────────────────────────────────────────────────
 chrome.tabs.onRemoved.addListener(async (tabId) => {
@@ -2504,7 +3030,7 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
   // ── START_SEARCH: navigate tab if needed then trigger scraper ──────────────
   if (req.type === 'START_SEARCH') {
-    const { query, tabId } = req;
+    const { query, tabId, limit } = req;
     const targetUrl = `https://www.google.com/maps/search/${encodeURIComponent(query)}/`;
 
     const handleNavigation = async (validTabId: number) => {
@@ -2512,6 +3038,7 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
         isExtracting: true,
         activeQuery: query || '',
         activeTabId: validTabId,
+        limit: limit ?? 0,
       });
 
       const knownLeads = await getKnownLeadsForQuery(query || '');
@@ -2525,12 +3052,12 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
         if (tab.url && tab.url.includes('google.com/maps/search/')) {
           if (tab.url !== targetUrl) {
-            navigateTabAndScrape(validTabId, targetUrl, query, knownLeads);
+            navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit);
           } else {
-            sendStartScrapingWithRetry(validTabId, query, knownLeads);
+            sendStartScrapingWithRetry(validTabId, query, knownLeads, limit);
           }
         } else {
-          navigateTabAndScrape(validTabId, targetUrl, query, knownLeads);
+          navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit);
         }
       });
     };
@@ -2605,6 +3132,14 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
     return true;
   }
 
+  // ── IMPORT_LEADS ───────────────────────────────────────────────────────────
+  if (req.type === 'IMPORT_LEADS') {
+    importLeads(req.leads || [], req.groupName, req.groupId).then((res) => {
+      sendResponse({ status: 'ok', searchGroups: res.searchGroups, targetGroupId: res.targetGroupId });
+    });
+    return true;
+  }
+
   // ── Forward DONE / ERROR to popup and update state ───────────────────────
   if (req.type === 'EXTRACTION_DONE' || req.type === 'EXTRACTION_ERROR') {
     setExtractionStatus({ isExtracting: false });
@@ -2663,7 +3198,14 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 <file path="src/background/storage.ts">
 import type { Lead, SearchGroup, KnownLeads, ExtractionStatus } from '@/types/lead';
 import { DEFAULT_EXTRACTION_STATUS, generateLeadId } from '@/types/lead';
-import { normalizeUrl, extractFacebook } from '@/lib/url';
+import {
+  normalizeUrl,
+  extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
+} from '@/lib/url';
 import { enrichLeadEmail } from './enrichment';
 
 export let saveQueue: Promise<any> = Promise.resolve();
@@ -2782,7 +3324,13 @@ export async function getKnownLeadsForQuery(query: string): Promise<KnownLeads> 
   const websites = Array.from(
     new Set(
       existingGroup.leads
-        .flatMap((l) => [normalizeUrl(l.website || ''), normalizeUrl(l.facebook || '')])
+        .flatMap((l) => [
+          normalizeUrl(l.website || ''),
+          normalizeUrl(l.facebook || ''),
+          normalizeUrl(l.instagram || ''),
+          normalizeUrl(l.linkedin || ''),
+          normalizeUrl(l.whatsapp || ''),
+        ])
         .filter((w) => w.length > 6)
     )
   );
@@ -2796,6 +3344,9 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
   const normAddr = (candidate.address || '').trim().toLowerCase();
   const cleanCandWeb = normalizeUrl(candidate.website || '');
   const cleanCandFb = normalizeUrl(candidate.facebook || '');
+  const cleanCandIg = normalizeUrl(candidate.instagram || '');
+  const cleanCandLi = normalizeUrl(candidate.linkedin || '');
+  const cleanCandWa = extractPhoneDigits(candidate.whatsapp || '') || normalizeUrl(candidate.whatsapp || '');
 
   return existingLeads.findIndex((l) => {
     // a) Phone match: digits length >= 7 and identical
@@ -2810,11 +3361,29 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
       return true;
     }
 
+    // c) Instagram match: both have non-empty Instagram URLs (length > 12) and are identical
+    const cleanExIg = normalizeUrl(l.instagram || '');
+    if (cleanCandIg.length > 12 && cleanExIg.length > 12 && cleanCandIg === cleanExIg) {
+      return true;
+    }
+
+    // d) LinkedIn match: both have non-empty LinkedIn URLs (length > 12) and are identical
+    const cleanExLi = normalizeUrl(l.linkedin || '');
+    if (cleanCandLi.length > 12 && cleanExLi.length > 12 && cleanCandLi === cleanExLi) {
+      return true;
+    }
+
+    // e) WhatsApp match: both have non-empty WhatsApp digits (>= 7) or identical URLs
+    const cleanExWa = extractPhoneDigits(l.whatsapp || '') || normalizeUrl(l.whatsapp || '');
+    if (cleanCandWa.length >= 7 && cleanExWa.length >= 7 && cleanCandWa === cleanExWa) {
+      return true;
+    }
+
     const exNormName = (l.name || '').trim().toLowerCase();
     const sameName = normName === exNormName && normName.length > 0;
 
     if (sameName) {
-      // c) Name + Website match: exact normalized name AND normalized website matches (length > 10 / length > 6)
+      // Name + Website match: exact normalized name AND normalized website matches (length > 10 / length > 6)
       const exNormWeb = (l.website || '').trim().toLowerCase();
       if (normWeb.length > 10 && exNormWeb.length > 10 && normWeb === exNormWeb) {
         return true;
@@ -2824,12 +3393,27 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
         return true;
       }
 
-      // d) Name + Facebook match
+      // Name + Facebook match
       if (cleanCandFb.length > 12 && cleanExFb.length > 12 && cleanCandFb === cleanExFb) {
         return true;
       }
 
-      // e) Name + Address match: exact normalized name AND normalized street address matches (length > 15)
+      // Name + Instagram match
+      if (cleanCandIg.length > 12 && cleanExIg.length > 12 && cleanCandIg === cleanExIg) {
+        return true;
+      }
+
+      // Name + LinkedIn match
+      if (cleanCandLi.length > 12 && cleanExLi.length > 12 && cleanCandLi === cleanExLi) {
+        return true;
+      }
+
+      // Name + WhatsApp match
+      if (cleanCandWa.length >= 7 && cleanExWa.length >= 7 && cleanCandWa === cleanExWa) {
+        return true;
+      }
+
+      // Name + Address match: exact normalized name AND normalized street address matches (length > 15)
       const exNormAddr = (l.address || '').trim().toLowerCase();
       if (normAddr.length > 15 && exNormAddr.length > 15 && normAddr === exNormAddr) {
         return true;
@@ -2939,10 +3523,24 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
         changed = true;
       }
       if (!existing.website && newLead.website) {
-        const isFb = Boolean(extractFacebook(newLead.website));
-        if (isFb) {
+        if (extractFacebook(newLead.website)) {
           if (!existing.facebook) {
             existing.facebook = newLead.website;
+            changed = true;
+          }
+        } else if (extractInstagram(newLead.website)) {
+          if (!existing.instagram) {
+            existing.instagram = newLead.website;
+            changed = true;
+          }
+        } else if (extractLinkedIn(newLead.website)) {
+          if (!existing.linkedin) {
+            existing.linkedin = newLead.website;
+            changed = true;
+          }
+        } else if (extractWhatsApp(newLead.website)) {
+          if (!existing.whatsapp) {
+            existing.whatsapp = newLead.website;
             changed = true;
           }
         } else {
@@ -2957,6 +3555,18 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
       }
       if (!existing.facebook && newLead.facebook) {
         existing.facebook = newLead.facebook;
+        changed = true;
+      }
+      if (!existing.instagram && newLead.instagram) {
+        existing.instagram = newLead.instagram;
+        changed = true;
+      }
+      if (!existing.linkedin && newLead.linkedin) {
+        existing.linkedin = newLead.linkedin;
+        changed = true;
+      }
+      if (!existing.whatsapp && newLead.whatsapp) {
+        existing.whatsapp = newLead.whatsapp;
         changed = true;
       }
 
@@ -3001,7 +3611,7 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
     });
 
     // Asynchronously enrich email if website is present and email is missing
-    if (newLead.website && !extractFacebook(newLead.website) && !newLead.email) {
+    if (newLead.website && !isAnySocialProfile(newLead.website) && !newLead.email) {
       enrichLeadEmail(newLead).catch(() => {});
     }
 
@@ -3009,6 +3619,84 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
   };
 
   return enqueueTask(task);
+}
+
+export function importLeads(
+  leads: Partial<Lead>[],
+  groupName?: string,
+  groupId?: string
+): Promise<{ searchGroups: SearchGroup[]; targetGroupId: string }> {
+  return enqueueTask(async () => {
+    const groups = await getSearchGroups();
+    let targetGroup: SearchGroup | undefined;
+
+    if (groupId) {
+      targetGroup = groups.find((g) => g.id === groupId);
+    }
+
+    if (!targetGroup) {
+      const activeName = (groupName || 'Imported Leads').trim() || 'Imported Leads';
+      targetGroup = {
+        id: `group-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+        query: activeName,
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+        leads: [],
+      };
+      groups.unshift(targetGroup);
+    } else {
+      targetGroup.updatedAt = Date.now();
+    }
+
+    for (const raw of leads) {
+      if (!raw || !raw.name) continue;
+      const leadItem: Lead = {
+        id: raw.id || generateLeadId(),
+        source: raw.source || 'CSV Import',
+        name: raw.name.trim(),
+        phone: raw.phone || '',
+        email: raw.email || '',
+        website: raw.website || '',
+        address: raw.address || '',
+        facebook: raw.facebook,
+        instagram: raw.instagram,
+        linkedin: raw.linkedin,
+        whatsapp: raw.whatsapp,
+        searchQuery: targetGroup.query,
+      };
+
+      const dupIndex = findDuplicateIndex(leadItem, targetGroup.leads);
+      if (dupIndex !== -1) {
+        const existing = targetGroup.leads[dupIndex];
+        if (!existing.phone && leadItem.phone) existing.phone = leadItem.phone;
+        if (!existing.email && leadItem.email) existing.email = leadItem.email;
+        if (!existing.website && leadItem.website) existing.website = leadItem.website;
+        if (!existing.address && leadItem.address) existing.address = leadItem.address;
+        if (!existing.facebook && leadItem.facebook) existing.facebook = leadItem.facebook;
+        if (!existing.instagram && leadItem.instagram) existing.instagram = leadItem.instagram;
+        if (!existing.linkedin && leadItem.linkedin) existing.linkedin = leadItem.linkedin;
+        if (!existing.whatsapp && leadItem.whatsapp) existing.whatsapp = leadItem.whatsapp;
+      } else {
+        targetGroup.leads.push(leadItem);
+      }
+    }
+
+    targetGroup.updatedAt = Date.now();
+    await saveSearchGroups(groups);
+
+    chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: groups }, () => {
+      if (chrome.runtime.lastError) {
+        /* ignore */
+      }
+    });
+    chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: groups.flatMap((g) => g.leads) }, () => {
+      if (chrome.runtime.lastError) {
+        /* ignore */
+      }
+    });
+
+    return { searchGroups: groups, targetGroupId: targetGroup.id };
+  });
 }
 </file>
 
@@ -3020,6 +3708,42 @@ interface LeadCardProps {
   lead: Lead;
   onClick?: () => void;
   onDelete?: (leadId: string) => void;
+}
+
+function FacebookIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="currentColor">
+      <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+function InstagramIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+      <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+    </svg>
+  );
+}
+
+function LinkedInIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z" />
+      <rect x="2" y="9" width="4" height="12" />
+      <circle cx="4" cy="4" r="2" />
+    </svg>
+  );
+}
+
+function WhatsAppIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+    </svg>
+  );
 }
 
 export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
@@ -3088,20 +3812,41 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
           </div>
         )}
 
-        {lead.facebook && (
-          <div className="flex items-center gap-2 text-xs text-blue-400 truncate min-w-0">
-            <svg
-              className="h-3.5 w-3.5 shrink-0 text-blue-400"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />
-            </svg>
-            <span className="truncate">{lead.facebook.replace(/^https?:\/\/(www\.)?/, '')}</span>
+        {/* Multi-social indicators */}
+        {(lead.facebook || lead.instagram || lead.linkedin || lead.whatsapp) && (
+          <div className="flex items-center gap-1.5 pt-0.5">
+            {lead.facebook && (
+              <span
+                className="flex items-center justify-center h-5 w-5 rounded-md bg-blue-500/10 border border-blue-500/25 text-blue-400"
+                title={`Facebook: ${lead.facebook}`}
+              >
+                <FacebookIcon className="h-3 w-3" />
+              </span>
+            )}
+            {lead.instagram && (
+              <span
+                className="flex items-center justify-center h-5 w-5 rounded-md bg-pink-500/10 border border-pink-500/25 text-pink-400"
+                title={`Instagram: ${lead.instagram}`}
+              >
+                <InstagramIcon className="h-3 w-3" />
+              </span>
+            )}
+            {lead.linkedin && (
+              <span
+                className="flex items-center justify-center h-5 w-5 rounded-md bg-sky-500/10 border border-sky-500/25 text-sky-400"
+                title={`LinkedIn: ${lead.linkedin}`}
+              >
+                <LinkedInIcon className="h-3 w-3" />
+              </span>
+            )}
+            {lead.whatsapp && (
+              <span
+                className="flex items-center justify-center h-5 w-5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-400"
+                title={`WhatsApp: ${lead.whatsapp}`}
+              >
+                <WhatsAppIcon className="h-3 w-3" />
+              </span>
+            )}
           </div>
         )}
 
@@ -3123,12 +3868,20 @@ import {
   unwrapGoogleRedirect,
   isSocialSharingOrExcluded,
   extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
 } from '@/lib/url';
 
 export {
   unwrapGoogleRedirect,
   isSocialSharingOrExcluded,
   extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
 };
 
 export const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
@@ -3461,6 +4214,10 @@ import {
   unwrapGoogleRedirect,
   isSocialSharingOrExcluded,
   extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
 } from '../src/lib/url.ts';
 import {
   normalizeName,
@@ -3485,6 +4242,7 @@ import { getScrollContainer, extractFromDetailPanel } from '../src/content/mapsS
 import {
   generateCsv,
   generateXml,
+  parseLeadsFromCsv,
 } from '../src/lib/exporters.ts';
 
 console.log('--- Running Tests ---');
@@ -3529,13 +4287,39 @@ assert.strictEqual(isSocialSharingOrExcluded('https://www.google.com/maps/place/
 assert.strictEqual(isSocialSharingOrExcluded('mailto:test@example.com'), true);
 assert.strictEqual(isSocialSharingOrExcluded('tel:01784000999'), true);
 
-// 5. extractFacebook
-console.log('Testing extractFacebook...');
+// 5. extractFacebook, extractInstagram, extractLinkedIn, extractWhatsApp, isAnySocialProfile
+console.log('Testing extractFacebook, extractInstagram, extractLinkedIn, extractWhatsApp, isAnySocialProfile...');
 assert.strictEqual(extractFacebook('https://www.facebook.com/petbangla'), 'https://www.facebook.com/petbangla');
 assert.strictEqual(extractFacebook('https://m.facebook.com/petbangla'), 'https://m.facebook.com/petbangla');
 assert.strictEqual(extractFacebook('http://fb.com/petbangla'), 'http://fb.com/petbangla');
 assert.strictEqual(extractFacebook('http://www.petbangla.com/'), undefined);
 assert.strictEqual(extractFacebook(''), undefined);
+
+assert.strictEqual(extractInstagram('https://www.instagram.com/petbangla'), 'https://www.instagram.com/petbangla');
+assert.strictEqual(extractInstagram('https://instagram.com/pet_care_bd/'), 'https://instagram.com/pet_care_bd/');
+assert.strictEqual(extractInstagram('https://www.instagram.com/p/Cxyz123'), undefined);
+assert.strictEqual(extractInstagram('https://www.instagram.com/explore/'), undefined);
+assert.strictEqual(extractInstagram('http://www.petbangla.com/'), undefined);
+assert.strictEqual(extractInstagram(''), undefined);
+
+assert.strictEqual(extractLinkedIn('https://www.linkedin.com/company/petbangla'), 'https://www.linkedin.com/company/petbangla');
+assert.strictEqual(extractLinkedIn('https://linkedin.com/in/moinkhan'), 'https://linkedin.com/in/moinkhan');
+assert.strictEqual(extractLinkedIn('https://www.linkedin.com/shareArticle?mini=true'), undefined);
+assert.strictEqual(extractLinkedIn('http://www.petbangla.com/'), undefined);
+assert.strictEqual(extractLinkedIn(''), undefined);
+
+assert.strictEqual(extractWhatsApp('https://wa.me/8801784000999'), 'https://wa.me/8801784000999');
+assert.strictEqual(extractWhatsApp('https://api.whatsapp.com/send?phone=8801784000999'), 'https://wa.me/8801784000999');
+assert.strictEqual(extractWhatsApp('https://wa.me/?text=foo'), undefined);
+assert.strictEqual(extractWhatsApp('http://www.petbangla.com/'), undefined);
+assert.strictEqual(extractWhatsApp(''), undefined);
+
+assert.strictEqual(isAnySocialProfile('https://facebook.com/petbangla'), true);
+assert.strictEqual(isAnySocialProfile('https://instagram.com/petbangla'), true);
+assert.strictEqual(isAnySocialProfile('https://linkedin.com/company/petbangla'), true);
+assert.strictEqual(isAnySocialProfile('https://wa.me/8801784000999'), true);
+assert.strictEqual(isAnySocialProfile('https://petbangla.com'), false);
+assert.strictEqual(isAnySocialProfile(''), false);
 
 // 6. cleanAddressText & parseCardName
 console.log('Testing cleanAddressText & parseCardName...');
@@ -3552,7 +4336,7 @@ assert.strictEqual(parseCardName('AB · 4.5 ★'), 'AB');
 // 7. findDuplicateIndex
 console.log('Testing findDuplicateIndex...');
 const existing = [
-  { id: '1', source: 'Google Maps', name: 'Pet Bangla', phone: '01784000999', email: '', website: 'http://petbangla.com', address: 'Road 10, Mirpur', facebook: 'https://facebook.com/petbangla' },
+  { id: '1', source: 'Google Maps', name: 'Pet Bangla', phone: '01784000999', email: '', website: 'http://petbangla.com', address: 'Road 10, Mirpur', facebook: 'https://facebook.com/petbangla', instagram: 'https://instagram.com/petbangla', linkedin: 'https://linkedin.com/company/petbangla', whatsapp: 'https://wa.me/8801784000999' },
   { id: '2', source: 'Google Maps', name: 'Dhaka Pet Zone', phone: '', email: '', website: 'https://dhakapet.com', address: 'Sector 4, Uttara' },
   { id: '3', source: 'Google Maps', name: 'Mirpur Birds & Pet', phone: '', email: '', website: '', address: 'Plot 5, Section 10, Mirpur 10, Dhaka 1216' },
 ];
@@ -3562,6 +4346,15 @@ assert.strictEqual(findDuplicateIndex({ id: 'c1', source: 'Google Maps', name: '
 
 // Match by Facebook URL
 assert.strictEqual(findDuplicateIndex({ id: 'c2', source: 'Google Maps', name: 'Different Name FB', phone: '', email: '', website: '', facebook: 'https://facebook.com/petbangla' }, existing), 0);
+
+// Match by Instagram URL
+assert.strictEqual(findDuplicateIndex({ id: 'c2_ig', source: 'Google Maps', name: 'Different Name IG', phone: '', email: '', website: '', instagram: 'https://instagram.com/petbangla' }, existing), 0);
+
+// Match by LinkedIn URL
+assert.strictEqual(findDuplicateIndex({ id: 'c2_li', source: 'Google Maps', name: 'Different Name LI', phone: '', email: '', website: '', linkedin: 'https://linkedin.com/company/petbangla' }, existing), 0);
+
+// Match by WhatsApp
+assert.strictEqual(findDuplicateIndex({ id: 'c2_wa', source: 'Google Maps', name: 'Different Name WA', phone: '', email: '', website: '', whatsapp: 'https://wa.me/8801784000999' }, existing), 0);
 
 // Match by name + website
 assert.strictEqual(findDuplicateIndex({ id: 'c3', source: 'Google Maps', name: 'Dhaka Pet Zone', phone: '', email: '', website: 'https://dhakapet.com' }, existing), 1);
@@ -3575,8 +4368,8 @@ assert.strictEqual(findDuplicateIndex({ id: 'c5', source: 'Google Maps', name: '
 // Non-duplicate
 assert.strictEqual(findDuplicateIndex({ id: 'c6', source: 'Google Maps', name: 'Brand New Shop', phone: '01999999999', email: '', website: 'https://newshop.com' }, existing), -1);
 
-// 8. generateCsv & generateXml (checking Facebook column at end)
-console.log('Testing generateCsv & generateXml...');
+// 8. generateCsv, generateXml, parseLeadsFromCsv
+console.log('Testing generateCsv, generateXml & parseLeadsFromCsv...');
 const sampleLeads = [
   {
     id: 'l1',
@@ -3587,6 +4380,9 @@ const sampleLeads = [
     website: '',
     address: 'Road 10, Mirpur',
     facebook: 'https://facebook.com/petbangla',
+    instagram: 'https://instagram.com/petbangla',
+    linkedin: 'https://linkedin.com/company/petbangla',
+    whatsapp: 'https://wa.me/8801784000999',
   },
   {
     id: 'l2',
@@ -3600,15 +4396,40 @@ const sampleLeads = [
 ];
 
 const csv = generateCsv(sampleLeads);
-assert.ok(csv.startsWith('\uFEFFSource,Name,Phone,Email,Website,Address,Facebook'), 'CSV header should have Facebook at the end');
-assert.ok(csv.includes('"Google Maps","Pet Bangla","01784000999","info@petbangla.com","","Road 10, Mirpur","https://facebook.com/petbangla"'));
-assert.ok(csv.includes('"Google Maps","No Web Shop","01700000000","","","Mirpur 10",""'));
+assert.ok(csv.startsWith('\uFEFFSource,Name,Phone,Email,Website,Address,Facebook,Instagram,LinkedIn,WhatsApp'), 'CSV header must include all social columns');
+assert.ok(csv.includes('"Google Maps","Pet Bangla","01784000999","info@petbangla.com","","Road 10, Mirpur","https://facebook.com/petbangla","https://instagram.com/petbangla","https://linkedin.com/company/petbangla","https://wa.me/8801784000999"'));
+assert.ok(csv.includes('"Google Maps","No Web Shop","01700000000","","","Mirpur 10","","","",""'));
 
 const xml = generateXml(sampleLeads);
 assert.ok(xml.includes('<source>Google Maps</source>'));
 assert.ok(xml.includes('<name>Pet Bangla</name>'));
 assert.ok(xml.includes('<facebook>https://facebook.com/petbangla</facebook>'));
-assert.ok(xml.includes('<facebook></facebook>'));
+assert.ok(xml.includes('<instagram>https://instagram.com/petbangla</instagram>'));
+assert.ok(xml.includes('<linkedin>https://linkedin.com/company/petbangla</linkedin>'));
+assert.ok(xml.includes('<whatsapp>https://wa.me/8801784000999</whatsapp>'));
+
+// Test parseLeadsFromCsv
+console.log('Testing parseLeadsFromCsv...');
+const testCsv = `Source,Name,Phone,Email,Website,Address,Facebook,Instagram,LinkedIn,WhatsApp\r
+"Google Maps","Pet ""Big"" Store","01784000111","info@bigstore.com","https://bigstore.com","House 1, Road 2, Mirpur","https://facebook.com/bigstore","https://instagram.com/bigstore","https://linkedin.com/company/bigstore","https://wa.me/8801784000111"\r
+"Google Maps","Only Social Shop","01799999999","","","Sector 10, Uttara","https://facebook.com/onlysocial","","",""\n`;
+
+const parsedLeads = parseLeadsFromCsv(testCsv);
+assert.strictEqual(parsedLeads.length, 2, 'Should parse 2 leads from CSV');
+assert.strictEqual(parsedLeads[0].name, 'Pet "Big" Store', 'Should unescape double quotes in CSV');
+assert.strictEqual(parsedLeads[0].phone, '01784000111');
+assert.strictEqual(parsedLeads[0].email, 'info@bigstore.com');
+assert.strictEqual(parsedLeads[0].website, 'https://bigstore.com');
+assert.strictEqual(parsedLeads[0].address, 'House 1, Road 2, Mirpur', 'Should handle comma inside quotes');
+assert.strictEqual(parsedLeads[0].facebook, 'https://facebook.com/bigstore');
+assert.strictEqual(parsedLeads[0].instagram, 'https://instagram.com/bigstore');
+assert.strictEqual(parsedLeads[0].linkedin, 'https://linkedin.com/company/bigstore');
+assert.strictEqual(parsedLeads[0].whatsapp, 'https://wa.me/8801784000111');
+assert.ok(parsedLeads[0].id, 'Parsed lead must have generated ID');
+
+assert.strictEqual(parsedLeads[1].name, 'Only Social Shop');
+assert.strictEqual(parsedLeads[1].website, '');
+assert.strictEqual(parsedLeads[1].facebook, 'https://facebook.com/onlysocial');
 
 // 9. Storage, SearchGroups, Migration, and Scoped Deduplication
 console.log('Testing SearchGroups, migration & scoped deduplication...');
@@ -3824,6 +4645,32 @@ assert.strictEqual(webLead.website, 'http://petbangla.com/', 'Regular website sh
 assert.strictEqual(webLead.facebook, undefined, 'Regular website should not populate facebook');
 assert.ok(webLead.id, 'extractFromDetailPanel must assign a lead ID');
 
+// Multi-social separation tests (Instagram, LinkedIn, WhatsApp)
+const mockMultiSocialPane = {
+  getAttribute: (attr) => (attr === 'aria-label' ? 'Multi Social Shop' : null),
+  querySelector: (sel) => {
+    if (sel === 'h1') return { textContent: 'Multi Social Shop' };
+    if (sel.includes('authority')) return { href: 'https://www.instagram.com/multisocial', getAttribute: () => 'https://www.instagram.com/multisocial' };
+    return null;
+  },
+  querySelectorAll: (sel) => {
+    if (sel === 'a[href]') {
+      return [
+        { href: 'https://www.linkedin.com/company/multisocial', getAttribute: () => 'https://www.linkedin.com/company/multisocial' },
+        { href: 'https://wa.me/8801700000000', getAttribute: () => 'https://wa.me/8801700000000' },
+      ];
+    }
+    return [];
+  },
+  textContent: '',
+};
+const msLead = extractFromDetailPanel(mockMultiSocialPane);
+assert.strictEqual(msLead.website, '', 'Social profile in authority link must leave website empty');
+assert.strictEqual(msLead.instagram, 'https://www.instagram.com/multisocial');
+assert.strictEqual(msLead.linkedin, 'https://www.linkedin.com/company/multisocial');
+assert.strictEqual(msLead.whatsapp, 'https://wa.me/8801700000000');
+assert.ok(msLead.id, 'Multi-social lead must have an ID');
+
 console.log('All tests passed successfully!');
 </file>
 
@@ -3857,7 +4704,7 @@ console.log('All tests passed successfully!');
 </file>
 
 <file path="src/content/index.ts">
-import type { KnownLeads } from '@/types/lead';
+import type { KnownLeads, ExtractionLimit } from '@/types/lead';
 import { scrapeGoogleMaps } from './mapsScraper';
 import { scrapeGenericPage } from './genericScraper';
 
@@ -3866,12 +4713,12 @@ try {
   console.log('[LeadScraper] Content script loaded on:', window.location.href);
 
   // ── Main orchestrator ──────────────────────────────────────────────────────
-  async function startScrapeProcess(knownLeads?: KnownLeads) {
+  async function startScrapeProcess(knownLeads?: KnownLeads, limit?: ExtractionLimit) {
     const isMaps =
       window.location.hostname.includes('google.com') &&
       window.location.pathname.includes('/maps');
     if (isMaps) {
-      await scrapeGoogleMaps(() => isExtracting, knownLeads);
+      await scrapeGoogleMaps(() => isExtracting, knownLeads, limit || 0);
     } else {
       await scrapeGenericPage();
     }
@@ -3890,7 +4737,7 @@ try {
           return true;
         }
         isExtracting = true;
-        startScrapeProcess(req.knownLeads)
+        startScrapeProcess(req.knownLeads, req.limit)
           .catch((err) => {
             console.error('[LeadScraper] Error:', err);
             chrome.runtime.sendMessage(
@@ -3928,7 +4775,7 @@ try {
 </file>
 
 <file path="src/content/mapsScraper.ts">
-import type { Lead, KnownLeads } from '@/types/lead';
+import type { Lead, KnownLeads, ExtractionLimit } from '@/types/lead';
 import { generateLeadId } from '@/types/lead';
 import { normalizeUrl } from '@/lib/url';
 import {
@@ -3947,6 +4794,11 @@ import {
   waitForDetailReady,
   isVisible,
   extractFacebook,
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isAnySocialProfile,
+  unwrapGoogleRedirect,
   normalizeName,
 } from './domUtils';
 
@@ -4001,11 +4853,58 @@ export function extractFromDetailPanel(pane?: HTMLElement | null): Lead {
   // Phone
   const phone = extractPhoneFromElement(pane);
 
-  // Website & Facebook
+  // Outbound social anchors scan
+  let facebook: string | undefined;
+  let instagram: string | undefined;
+  let linkedin: string | undefined;
+  let whatsapp: string | undefined;
+
+  const anchors = Array.from(pane.querySelectorAll<HTMLAnchorElement>('a[href]'));
+  for (const a of anchors) {
+    const rawHref = a.getAttribute('href') || a.href || '';
+    const unwrapped = unwrapGoogleRedirect(rawHref);
+    if (!unwrapped) continue;
+
+    if (!facebook) {
+      const fb = extractFacebook(unwrapped);
+      if (fb) facebook = fb;
+    }
+    if (!instagram) {
+      const ig = extractInstagram(unwrapped);
+      if (ig) instagram = ig;
+    }
+    if (!linkedin) {
+      const li = extractLinkedIn(unwrapped);
+      if (li) linkedin = li;
+    }
+    if (!whatsapp) {
+      const wa = extractWhatsApp(unwrapped);
+      if (wa) whatsapp = wa;
+    }
+  }
+
+  // Website & Authority link check
   const rawWebsite = extractWebsiteFromElement(pane);
-  const facebookUrl = extractFacebook(rawWebsite);
-  const website = facebookUrl ? '' : rawWebsite;
-  const facebook = facebookUrl || undefined;
+  if (rawWebsite) {
+    if (!facebook && extractFacebook(rawWebsite)) facebook = extractFacebook(rawWebsite);
+    if (!instagram && extractInstagram(rawWebsite)) instagram = extractInstagram(rawWebsite);
+    if (!linkedin && extractLinkedIn(rawWebsite)) linkedin = extractLinkedIn(rawWebsite);
+    if (!whatsapp && extractWhatsApp(rawWebsite)) whatsapp = extractWhatsApp(rawWebsite);
+  }
+
+  // Check phone or WhatsApp button action
+  if (!whatsapp) {
+    const waEl = pane.querySelector('[data-item-id*="whatsapp" i], [aria-label*="whatsapp" i]');
+    if (waEl) {
+      const rawWa = waEl.getAttribute('data-item-id') || waEl.getAttribute('aria-label') || '';
+      const matchedWa = extractWhatsApp(rawWa);
+      if (matchedWa) whatsapp = matchedWa;
+    }
+  }
+
+  // Website Separation Rule: If rawWebsite is a social profile, leave website as empty string ''
+  const isSocial = isAnySocialProfile(rawWebsite);
+  const website = isSocial ? '' : rawWebsite;
 
   // Address
   const addrEl = pane.querySelector(
@@ -4037,19 +4936,25 @@ export function extractFromDetailPanel(pane?: HTMLElement | null): Lead {
     website,
     address,
     ...(facebook ? { facebook } : {}),
+    ...(instagram ? { instagram } : {}),
+    ...(linkedin ? { linkedin } : {}),
+    ...(whatsapp ? { whatsapp } : {}),
   };
 }
 
 // ── Google Maps Scraper ────────────────────────────────────────────────────
 export async function scrapeGoogleMaps(
   checkActive: () => boolean,
-  knownLeads?: KnownLeads
+  knownLeads?: KnownLeads,
+  limit: ExtractionLimit = 0
 ): Promise<void> {
-  console.log('[LeadScraper] Starting Google Maps extraction...');
+  console.log(`[LeadScraper] Starting Google Maps extraction (limit: ${limit === 0 ? 'Unlimited' : limit})...`);
 
   const knownPhoneDigitsSet = new Set<string>(knownLeads?.phoneDigits || []);
   const knownNamesSet = new Set<string>(knownLeads?.normalizedNames || []);
   const knownWebsitesSet = new Set<string>(knownLeads?.websites || []);
+
+  let newlyCollectedCount = 0;
 
   // Wait for results feed
   let feed: Element | null = await waitFor('div[role="feed"]', 12000, checkActive);
@@ -4069,6 +4974,15 @@ export async function scrapeGoogleMaps(
     const singleLead = extractFromDetailPanel(singlePane);
     if (singleLead?.name) {
       saveLead(singleLead);
+      newlyCollectedCount++;
+      if (limit > 0 && newlyCollectedCount >= limit) {
+        console.log(`[LeadScraper] Reached target limit of ${limit} leads. Auto-stopping...`);
+        chrome.runtime.sendMessage({ type: 'EXTRACTION_DONE', reason: 'limit_reached' }, () => {
+          if (chrome.runtime.lastError) {
+            /* ignore */
+          }
+        });
+      }
       return;
     }
     chrome.runtime.sendMessage(
@@ -4157,8 +5071,22 @@ export async function scrapeGoogleMaps(
 
       const cardPhone = cardContainer ? extractPhoneFromElement(cardContainer as HTMLElement) : '';
       const rawCardWebsite = cardContainer ? extractWebsiteFromElement(cardContainer as HTMLElement) : '';
-      const cardFacebook = extractFacebook(rawCardWebsite);
-      const cardWebsite = cardFacebook ? '' : rawCardWebsite;
+      let cardFacebook = extractFacebook(rawCardWebsite);
+      let cardInstagram = extractInstagram(rawCardWebsite);
+      let cardLinkedIn = extractLinkedIn(rawCardWebsite);
+      let cardWhatsApp = extractWhatsApp(rawCardWebsite);
+
+      if (cardContainer) {
+        const cardAnchors = Array.from((cardContainer as HTMLElement).querySelectorAll<HTMLAnchorElement>('a[href]'));
+        for (const ca of cardAnchors) {
+          const u = unwrapGoogleRedirect(ca.getAttribute('href') || ca.href || '');
+          if (!cardFacebook && extractFacebook(u)) cardFacebook = extractFacebook(u);
+          if (!cardInstagram && extractInstagram(u)) cardInstagram = extractInstagram(u);
+          if (!cardLinkedIn && extractLinkedIn(u)) cardLinkedIn = extractLinkedIn(u);
+          if (!cardWhatsApp && extractWhatsApp(u)) cardWhatsApp = extractWhatsApp(u);
+        }
+      }
+      const cardWebsite = isAnySocialProfile(rawCardWebsite) ? '' : rawCardWebsite;
       const cardAddress = cardContainer ? extractAddressFromElement(cardContainer as HTMLElement) : '';
 
       // ── Resumable Incremental Continuation: Skip already-saved places ──
@@ -4169,7 +5097,8 @@ export async function scrapeGoogleMaps(
       }
 
       const normName = normalizeName(cardName);
-      const normCardWeb = normalizeUrl(cardWebsite || cardFacebook || '');
+      const anyCardSocialOrWeb = cardWebsite || cardFacebook || cardInstagram || cardLinkedIn || cardWhatsApp || '';
+      const normCardWeb = normalizeUrl(anyCardSocialOrWeb);
       if (normName && knownNamesSet.has(normName)) {
         if (normCardWeb.length > 6 && knownWebsitesSet.has(normCardWeb)) {
           console.log(`[LeadScraper] Skipping already-saved lead (name+web match): ${cardName}`);
@@ -4238,11 +5167,25 @@ export async function scrapeGoogleMaps(
       const finalName = (isVerified && detail.name) ? detail.name : cardName;
       const finalPhone = (isVerified && detail.phone) ? detail.phone : cardPhone;
       const rawWeb = (isVerified && detail.website) ? detail.website : cardWebsite;
-      const isFb = Boolean(extractFacebook(rawWeb));
+      const isSocial = isAnySocialProfile(rawWeb);
+      const finalWebsite = isSocial ? '' : rawWeb;
+
       const finalFacebook = (isVerified && detail.facebook)
         ? detail.facebook
-        : (isFb ? rawWeb : cardFacebook || undefined);
-      const finalWebsite = isFb ? '' : rawWeb;
+        : (extractFacebook(rawWeb) || cardFacebook || undefined);
+
+      const finalInstagram = (isVerified && detail.instagram)
+        ? detail.instagram
+        : (extractInstagram(rawWeb) || cardInstagram || undefined);
+
+      const finalLinkedIn = (isVerified && detail.linkedin)
+        ? detail.linkedin
+        : (extractLinkedIn(rawWeb) || cardLinkedIn || undefined);
+
+      const finalWhatsApp = (isVerified && detail.whatsapp)
+        ? detail.whatsapp
+        : (extractWhatsApp(rawWeb) || cardWhatsApp || undefined);
+
       const finalAddress = (isVerified && detail.address) ? detail.address : cardAddress;
       const finalEmail = (isVerified && detail.email) ? detail.email : '';
 
@@ -4255,11 +5198,14 @@ export async function scrapeGoogleMaps(
         website: finalWebsite,
         address: finalAddress,
         ...(finalFacebook ? { facebook: finalFacebook } : {}),
+        ...(finalInstagram ? { instagram: finalInstagram } : {}),
+        ...(finalLinkedIn ? { linkedin: finalLinkedIn } : {}),
+        ...(finalWhatsApp ? { whatsapp: finalWhatsApp } : {}),
       };
 
       const source = {
         phone: (isVerified && detail.phone) ? 'detail' : cardPhone ? 'card' : '',
-        website: (isVerified && (detail.website || detail.facebook)) ? 'detail' : (cardWebsite || cardFacebook) ? 'card' : '',
+        website: (isVerified && (detail.website || detail.facebook || detail.instagram || detail.linkedin || detail.whatsapp)) ? 'detail' : (cardWebsite || cardFacebook || cardInstagram || cardLinkedIn || cardWhatsApp) ? 'card' : '',
         address: (isVerified && detail.address) ? 'detail' : cardAddress ? 'card' : '',
       };
 
@@ -4278,6 +5224,7 @@ export async function scrapeGoogleMaps(
       if (lead.name) {
         console.log('[LeadScraper] Lead:', lead.name, '| phone:', lead.phone, '| web:', lead.website);
         saveLead(lead);
+        newlyCollectedCount++;
 
         // Add newly collected identifiers to prevent re-visiting on dynamic page re-renders
         const pDigits = (lead.phone || '').replace(/\D/g, '');
@@ -4288,6 +5235,29 @@ export async function scrapeGoogleMaps(
         if (w1.length > 6) knownWebsitesSet.add(w1);
         const w2 = normalizeUrl(lead.facebook || '');
         if (w2.length > 6) knownWebsitesSet.add(w2);
+        if (lead.instagram) {
+          const w3 = normalizeUrl(lead.instagram);
+          if (w3.length > 6) knownWebsitesSet.add(w3);
+        }
+        if (lead.linkedin) {
+          const w4 = normalizeUrl(lead.linkedin);
+          if (w4.length > 6) knownWebsitesSet.add(w4);
+        }
+        if (lead.whatsapp) {
+          const w5 = normalizeUrl(lead.whatsapp);
+          if (w5.length > 6) knownWebsitesSet.add(w5);
+        }
+
+        // Limit Check Safeguard
+        if (limit > 0 && newlyCollectedCount >= limit) {
+          console.log(`[LeadScraper] Reached target limit of ${limit} leads. Auto-stopping...`);
+          chrome.runtime.sendMessage({ type: 'EXTRACTION_DONE', reason: 'limit_reached' }, () => {
+            if (chrome.runtime.lastError) {
+              /* ignore */
+            }
+          });
+          return;
+        }
       }
 
       if (isVerified) {
@@ -4408,8 +5378,8 @@ export async function scrapeGoogleMaps(
 </file>
 
 <file path="src/App.tsx">
-import { useState } from 'react';
-import { Search, Trash2, ChevronRight } from 'lucide-react';
+import { useState, useRef } from 'react';
+import { Search, Trash2, ChevronRight, Upload } from 'lucide-react';
 import { useExtraction } from '@/hooks/useExtraction';
 import { Header } from '@/components/Header';
 import { SearchControls } from '@/components/SearchControls';
@@ -4432,6 +5402,7 @@ function formatRelativeTime(timestamp: number): string {
 
 function App() {
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const {
     status,
@@ -4449,6 +5420,9 @@ function App() {
     activeGroupLeadsCount,
     handleStart,
     handleStop,
+    limit,
+    setLimit,
+    handleImportCSV,
     handleDeleteLead,
     handleDeleteSearchGroup,
     handleExportGroupCSV,
@@ -4472,6 +5446,7 @@ function App() {
           onExportCSV={handleExportGroupCSV}
           onExportXML={handleExportGroupXML}
           onSelectLead={setSelectedLead}
+          onImportCSV={handleImportCSV}
         />
       ) : (
         /* View 1: Home View (Search & History Directory) */
@@ -4487,19 +5462,46 @@ function App() {
             leadsCount={isExtracting ? activeGroupLeadsCount : totalLeadsCount}
             handleStart={handleStart}
             handleStop={handleStop}
+            limit={limit}
+            setLimit={setLimit}
           />
 
           {/* Search History Directory Section */}
           <div className="flex-1 flex flex-col px-5 pt-3 pb-3 overflow-hidden min-h-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".csv"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (file) {
+                  handleImportCSV(file);
+                }
+                e.target.value = '';
+              }}
+            />
+
             <div className="flex items-center justify-between mb-2 shrink-0">
               <span className="text-[11px] font-semibold tracking-wider text-zinc-400 uppercase">
                 Search History ({searchGroups.length})
               </span>
-              {totalLeadsCount > 0 && (
-                <span className="text-[11px] text-zinc-500 font-medium">
-                  {totalLeadsCount} total {totalLeadsCount === 1 ? 'lead' : 'leads'}
-                </span>
-              )}
+              <div className="flex items-center gap-2">
+                {totalLeadsCount > 0 && (
+                  <span className="text-[11px] text-zinc-500 font-medium">
+                    {totalLeadsCount} total {totalLeadsCount === 1 ? 'lead' : 'leads'}
+                  </span>
+                )}
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-lg bg-surface border border-zinc-800 text-zinc-300 hover:text-brand hover:border-brand/40 transition-all duration-150 cursor-pointer"
+                  title="Import external or backup CSV leads into a new search group"
+                >
+                  <Upload className="h-3 w-3" />
+                  <span>Import CSV</span>
+                </button>
+              </div>
             </div>
 
             <div className="flex-1 overflow-y-auto flex flex-col gap-2 pr-0.5 min-h-0">

@@ -10,10 +10,11 @@ import {
   setExtractionStatus,
   enqueueSaveLead,
   getKnownLeadsForQuery,
+  importLeads,
 } from './storage';
 import { navigateTabAndScrape, sendStartScrapingWithRetry } from './navigation';
 
-export type { Lead, SearchGroup, KnownLeads, ExtractionStatus } from '@/types/lead';
+export type { Lead, SearchGroup, KnownLeads, ExtractionStatus, ExtractionLimit } from '@/types/lead';
 
 // ── Tab Lifecycle Cleanups ───────────────────────────────────────────────────
 chrome.tabs.onRemoved.addListener(async (tabId) => {
@@ -34,7 +35,7 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
   // ── START_SEARCH: navigate tab if needed then trigger scraper ──────────────
   if (req.type === 'START_SEARCH') {
-    const { query, tabId } = req;
+    const { query, tabId, limit } = req;
     const targetUrl = `https://www.google.com/maps/search/${encodeURIComponent(query)}/`;
 
     const handleNavigation = async (validTabId: number) => {
@@ -42,6 +43,7 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
         isExtracting: true,
         activeQuery: query || '',
         activeTabId: validTabId,
+        limit: limit ?? 0,
       });
 
       const knownLeads = await getKnownLeadsForQuery(query || '');
@@ -55,12 +57,12 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
         if (tab.url && tab.url.includes('google.com/maps/search/')) {
           if (tab.url !== targetUrl) {
-            navigateTabAndScrape(validTabId, targetUrl, query, knownLeads);
+            navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit);
           } else {
-            sendStartScrapingWithRetry(validTabId, query, knownLeads);
+            sendStartScrapingWithRetry(validTabId, query, knownLeads, limit);
           }
         } else {
-          navigateTabAndScrape(validTabId, targetUrl, query, knownLeads);
+          navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit);
         }
       });
     };
@@ -131,6 +133,14 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
   if (req.type === 'CLEAR_LEADS') {
     clearLeads().then(() => {
       sendResponse({ status: 'ok' });
+    });
+    return true;
+  }
+
+  // ── IMPORT_LEADS ───────────────────────────────────────────────────────────
+  if (req.type === 'IMPORT_LEADS') {
+    importLeads(req.leads || [], req.groupName, req.groupId).then((res) => {
+      sendResponse({ status: 'ok', searchGroups: res.searchGroups, targetGroupId: res.targetGroupId });
     });
     return true;
   }

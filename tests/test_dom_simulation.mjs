@@ -10,6 +10,10 @@ class MockElement {
     this.textContent = attrs.textContent || '';
   }
 
+  get href() {
+    return this.attrs.href || this.getAttribute('href') || '';
+  }
+
   getAttribute(name) {
     return this.attrs[name] ?? null;
   }
@@ -36,6 +40,7 @@ class MockElement {
       if (selector === '[role="feed"]' && el.getAttribute('role') === 'feed') return true;
       if (selector === '[data-item-id]' && el.getAttribute('data-item-id') !== null) return true;
       if (selector === 'h1' && el.tagName === 'H1') return true;
+      if (selector === 'a[href]' && el.tagName === 'A' && (el.getAttribute('href') !== null || el.attrs.href !== undefined)) return true;
       if (selector.includes('data-item-id="address"') && el.getAttribute('data-item-id') === 'address') return true;
       if (selector.includes('data-item-id="authority"') && el.getAttribute('data-item-id') === 'authority') return true;
       if (selector.includes('data-item-id^="phone:tel:"') && (el.getAttribute('data-item-id') || '').startsWith('phone:tel:')) return true;
@@ -151,6 +156,38 @@ assert.strictEqual(fbLead.name, 'Pet Facebook Shop');
 assert.strictEqual(fbLead.website, '', 'Facebook link must leave website empty');
 assert.strictEqual(fbLead.facebook, 'https://www.facebook.com/petfacebookshop');
 assert.ok(fbLead.id, 'fbLead must have an id');
+
+console.log('Testing extractFromDetailPanel with multiple social anchors...');
+const multiPane = new MockElement('div', { role: 'main', 'aria-label': 'Mirpur Pet Hub' });
+const multiH1 = new MockElement('h1', { textContent: 'Mirpur Pet Hub' });
+const igAnchor = new MockElement('a', {
+  href: 'https://www.instagram.com/mirpurpethub',
+});
+const liAnchor = new MockElement('a', {
+  href: 'https://www.linkedin.com/company/mirpurpethub',
+});
+const waAnchor = new MockElement('a', {
+  href: 'https://wa.me/8801700000000',
+});
+const webLink = new MockElement('a', {
+  'data-item-id': 'authority',
+  href: 'https://mirpurpethub.com',
+  'aria-label': 'Website: mirpurpethub.com',
+});
+
+multiPane.appendChild(multiH1);
+multiPane.appendChild(webLink);
+multiPane.appendChild(igAnchor);
+multiPane.appendChild(liAnchor);
+multiPane.appendChild(waAnchor);
+
+const multiLead = extractFromDetailPanel(multiPane);
+assert.strictEqual(multiLead.name, 'Mirpur Pet Hub');
+assert.strictEqual(multiLead.website, 'https://mirpurpethub.com', 'Regular authority link is website');
+assert.strictEqual(multiLead.instagram, 'https://www.instagram.com/mirpurpethub');
+assert.strictEqual(multiLead.linkedin, 'https://www.linkedin.com/company/mirpurpethub');
+assert.strictEqual(multiLead.whatsapp, 'https://wa.me/8801700000000');
+assert.ok(multiLead.id, 'multiLead must have an id');
 
 console.log('DOM simulation test passed successfully!');
 

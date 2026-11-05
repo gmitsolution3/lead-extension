@@ -1,10 +1,11 @@
-import type { KnownLeads } from '@/types/lead';
+import type { KnownLeads, ExtractionLimit } from '@/types/lead';
 import { setExtractionStatus } from './storage';
 
 export function sendStartScrapingWithRetry(
   tabId: number,
   query?: string,
   knownLeads?: KnownLeads,
+  limit?: ExtractionLimit,
   retries = 30
 ) {
   let attempts = 0;
@@ -34,7 +35,7 @@ export function sendStartScrapingWithRetry(
       clearInterval(interval);
       chrome.tabs.sendMessage(
         tabId,
-        { action: 'START_SCRAPING', query, knownLeads },
+        { action: 'START_SCRAPING', query, knownLeads, limit },
         (res) => {
           if (chrome.runtime.lastError) {
             /* ignore */
@@ -50,7 +51,8 @@ export function navigateTabAndScrape(
   tabId: number,
   targetUrl: string,
   query?: string,
-  knownLeads?: KnownLeads
+  knownLeads?: KnownLeads,
+  limit?: ExtractionLimit
 ) {
   let navigationHandled = false;
 
@@ -59,7 +61,7 @@ export function navigateTabAndScrape(
     navigationHandled = true;
     chrome.tabs.onUpdated.removeListener(onUpdated);
     clearTimeout(navTimeout);
-    sendStartScrapingWithRetry(tabId, query, knownLeads);
+    sendStartScrapingWithRetry(tabId, query, knownLeads, limit);
   };
 
   // Register listener BEFORE triggering navigation (fixes race condition)
@@ -69,7 +71,7 @@ export function navigateTabAndScrape(
   const navTimeout = setTimeout(() => {
     if (navigationHandled) return;
     chrome.tabs.onUpdated.removeListener(onUpdated);
-    sendStartScrapingWithRetry(tabId, query, knownLeads);
+    sendStartScrapingWithRetry(tabId, query, knownLeads, limit);
   }, 15000);
 
   chrome.tabs.update(tabId, { url: targetUrl }, () => {

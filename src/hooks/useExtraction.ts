@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import type { SearchGroup, Status, ExtractionStatusResponse } from '@/types/lead';
+import type { SearchGroup, Status, ExtractionStatusResponse, ExtractionLimit } from '@/types/lead';
 import { sendMessageWithRetry } from '@/lib/messaging';
+import { parseLeadsFromCsv } from '@/lib/exporters';
 
 export type ActiveView =
   | { name: 'HOME' }
@@ -22,6 +23,28 @@ export function useExtraction() {
   const [currentView, setCurrentView] = useState<ActiveView>({ name: 'HOME' });
   const [platform, setPlatform] = useState('Unknown');
   const [tabId, setTabId] = useState<number | null>(null);
+
+  const [limit, setLimit] = useState<ExtractionLimit>(() => {
+    try {
+      const s = localStorage.getItem('lead_scraper_limit');
+      if (s !== null) {
+        const val = Number(s);
+        if ([25, 50, 100, 0].includes(val)) return val as ExtractionLimit;
+      }
+    } catch {
+      /* ignore */
+    }
+    return 50;
+  });
+
+  const updateLimit = useCallback((newLimit: ExtractionLimit) => {
+    setLimit(newLimit);
+    try {
+      localStorage.setItem('lead_scraper_limit', String(newLimit));
+    } catch {
+      /* ignore */
+    }
+  }, []);
 
   const pendingGroupQueryRef = useRef<string>('');
 
@@ -138,9 +161,10 @@ export function useExtraction() {
   }, []);
 
   // ── Start extraction (Auto-route to Search Detail View) ───────────────────
-  const handleStart = () => {
+  const handleStart = (limitOverride?: ExtractionLimit) => {
     if (!query.trim()) return;
     const trimmed = query.trim();
+    const effectiveLimit = limitOverride !== undefined ? limitOverride : limit;
     setStatus('extracting');
     setErrorMsg('');
     pendingGroupQueryRef.current = trimmed;
@@ -156,7 +180,7 @@ export function useExtraction() {
 
     const sendStartCmd = (targetTabId: number) => {
       sendMessageWithRetry(
-        { type: 'START_SEARCH', query: trimmed, tabId: targetTabId },
+        { type: 'START_SEARCH', query: trimmed, tabId: targetTabId, limit: effectiveLimit },
         (res) => {
           if (!res) {
             setStatus('error');
@@ -190,6 +214,55 @@ export function useExtraction() {
     setStatus('idle');
     if (tabId) {
       sendMessageWithRetry({ type: 'STOP_SEARCH', tabId });
+    }
+  };
+
+  // ── Import leads from CSV ────────────────────────────────────────────────
+  const handleImportCSV = async (file: File, targetGroupId?: string): Promise<boolean> => {
+    try {
+      const text = await file.text();
+      const parsed = parseLeadsFromCsv(text);
+      if (parsed.length === 0) {
+        alert('No valid leads found in CSV. Please verify column headers (Name is required).');
+        return false;
+      }
+
+      const defaultGroupName = file.name.replace(/\.[^/.]+$/, '').trim() || 'Imported Leads';
+      let chosenGroupName = defaultGroupName;
+
+      if (!targetGroupId) {
+        const inputName = window.prompt('Enter Search Group name for imported leads:', defaultGroupName);
+        if (inputName === null) {
+          return false; // User cancelled
+        }
+        chosenGroupName = inputName.trim() || defaultGroupName;
+      }
+
+      return new Promise<boolean>((resolve) => {
+        sendMessageWithRetry(
+          {
+            type: 'IMPORT_LEADS',
+            leads: parsed,
+            groupName: chosenGroupName,
+            groupId: targetGroupId,
+          },
+          (res) => {
+            if (res?.searchGroups) {
+              updateGroups(res.searchGroups);
+              if (res.targetGroupId) {
+                setCurrentView({ name: 'GROUP_DETAIL', groupId: res.targetGroupId });
+              }
+            } else {
+              refreshSearchGroups();
+            }
+            resolve(true);
+          }
+        );
+      });
+    } catch (err: any) {
+      console.error('Failed to import CSV:', err);
+      alert('Failed to parse CSV file: ' + (err?.message || err));
+      return false;
     }
   };
 
@@ -275,6 +348,9 @@ export function useExtraction() {
     activeGroupLeadsCount,
     handleStart,
     handleStop,
+    limit,
+    setLimit: updateLimit,
+    handleImportCSV,
     handleDeleteLead,
     handleDeleteSearchGroup,
     handleExportGroupCSV,

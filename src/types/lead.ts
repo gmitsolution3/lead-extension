@@ -7,6 +7,9 @@ export interface Lead {
   website: string;
   address?: string;
   facebook?: string;
+  instagram?: string;
+  linkedin?: string;
+  whatsapp?: string;
   searchQuery?: string;
 }
 
@@ -31,10 +34,14 @@ export function generateLeadId(): string {
   return `lead-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+export type ExtractionLimit = 25 | 50 | 100 | 0; // 0 = Unlimited
+
 export interface ExtractionStatus {
   isExtracting: boolean;
   activeQuery: string;
   activeTabId: number | null;
+  limit?: ExtractionLimit;
+  collectedInSession?: number;
 }
 
 export type ExtractionStatusResponse = ExtractionStatus;
@@ -43,6 +50,8 @@ export const DEFAULT_EXTRACTION_STATUS: ExtractionStatus = {
   isExtracting: false,
   activeQuery: '',
   activeTabId: null,
+  limit: 0,
+  collectedInSession: 0,
 };
 
 export type Status = 'idle' | 'extracting' | 'done' | 'error';

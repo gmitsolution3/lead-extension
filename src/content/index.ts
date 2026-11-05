@@ -1,4 +1,4 @@
-import type { KnownLeads } from '@/types/lead';
+import type { KnownLeads, ExtractionLimit } from '@/types/lead';
 import { scrapeGoogleMaps } from './mapsScraper';
 import { scrapeGenericPage } from './genericScraper';
 
@@ -7,12 +7,12 @@ try {
   console.log('[LeadScraper] Content script loaded on:', window.location.href);
 
   // ── Main orchestrator ──────────────────────────────────────────────────────
-  async function startScrapeProcess(knownLeads?: KnownLeads) {
+  async function startScrapeProcess(knownLeads?: KnownLeads, limit?: ExtractionLimit) {
     const isMaps =
       window.location.hostname.includes('google.com') &&
       window.location.pathname.includes('/maps');
     if (isMaps) {
-      await scrapeGoogleMaps(() => isExtracting, knownLeads);
+      await scrapeGoogleMaps(() => isExtracting, knownLeads, limit || 0);
     } else {
       await scrapeGenericPage();
     }
@@ -31,7 +31,7 @@ try {
           return true;
         }
         isExtracting = true;
-        startScrapeProcess(req.knownLeads)
+        startScrapeProcess(req.knownLeads, req.limit)
           .catch((err) => {
             console.error('[LeadScraper] Error:', err);
             chrome.runtime.sendMessage(

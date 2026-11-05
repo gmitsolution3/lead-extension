@@ -1,5 +1,5 @@
-import { useState, useMemo } from 'react';
-import { ArrowLeft, Trash2, Search, X, Download } from 'lucide-react';
+import { useState, useMemo, useRef } from 'react';
+import { ArrowLeft, Trash2, Search, X, Download, Upload } from 'lucide-react';
 import type { Lead, SearchGroup } from '@/types/lead';
 import { LeadCard } from './LeadCard';
 
@@ -11,6 +11,7 @@ interface SearchDetailViewProps {
   onExportCSV: (group: SearchGroup) => void;
   onExportXML: (group: SearchGroup) => void;
   onSelectLead: (lead: Lead) => void;
+  onImportCSV?: (file: File, groupId: string) => void;
 }
 
 function formatRelativeTime(timestamp: number): string {
@@ -34,9 +35,11 @@ export function SearchDetailView({
   onExportCSV,
   onExportXML,
   onSelectLead,
+  onImportCSV,
 }: SearchDetailViewProps) {
   const [filterText, setFilterText] = useState('');
   const [filterNoWebsiteOnly, setFilterNoWebsiteOnly] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const noWebsiteCount = useMemo(
     () => group.leads.filter((l) => !l.website).length,
@@ -172,8 +175,30 @@ export function SearchDetailView({
         )}
       </div>
 
-      {/* 4. Fixed Export Footer */}
+      {/* 4. Fixed Export & Import Footer */}
       <div className="p-3 border-t border-zinc-800/80 bg-surface/90 flex items-center gap-2 shrink-0">
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".csv"
+          className="hidden"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            if (file && onImportCSV) {
+              onImportCSV(file, group.id);
+            }
+            e.target.value = '';
+          }}
+        />
+        <button
+          type="button"
+          onClick={() => fileInputRef.current?.click()}
+          className="h-9 px-3 rounded-xl bg-surface-alt hover:bg-zinc-800 border border-zinc-800 text-xs text-zinc-200 hover:text-white font-medium flex items-center justify-center gap-1.5 transition-all duration-150 shadow-xs shrink-0 cursor-pointer"
+          title="Import external or backup CSV leads directly into this search group"
+        >
+          <Upload className="h-3.5 w-3.5 text-zinc-400" />
+          <span>Import CSV</span>
+        </button>
         <button
           type="button"
           onClick={() => onExportCSV(group)}
