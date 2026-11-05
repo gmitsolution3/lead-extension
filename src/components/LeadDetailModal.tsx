@@ -2,6 +2,7 @@ import { useState, useRef, useEffect } from 'react';
 import { Dialog } from '@base-ui/react';
 import { X, Phone, Mail, Globe, MapPin, Copy, Check, ExternalLink, Sparkles, MessageSquare } from 'lucide-react';
 import type { Lead } from '@/types/lead';
+import { WhatsAppPitchModal } from './WhatsAppPitchModal';
 
 interface LeadDetailModalProps {
   lead: Lead | null;
@@ -146,96 +147,61 @@ function CopyFieldRow({ icon: Icon, label, value, isUrl }: CopyFieldRowProps) {
 
 export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps) {
   const sanitizedPhone = (lead?.whatsapp || lead?.phone || '').replace(/\D/g, '');
-  const [pitchText, setPitchText] = useState('');
-
-  useEffect(() => {
-    if (!lead) return;
-    const defaultPitch = !lead.website
-      ? `Hi ${lead.name}, I came across your business listing on Google Maps. I noticed you don't have an active website yet. We help local businesses build high-converting websites to get more customers. Would you be open to a quick chat?`
-      : `Hi ${lead.name}, I came across your business listing on Google Maps. We help local businesses upgrade their online presence and get more customers. Would you be open to a quick chat?`;
-    setPitchText(defaultPitch);
-  }, [lead]);
+  const [isPitchModalOpen, setIsPitchModalOpen] = useState(false);
 
   if (!lead) return null;
 
-  const handleSendWhatsApp = () => {
-    if (!sanitizedPhone) return;
-    const url = `https://wa.me/${sanitizedPhone}?text=${encodeURIComponent(pitchText)}`;
-    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
-      chrome.tabs.create({ url });
-    } else {
-      window.open(url, '_blank', 'noopener,noreferrer');
-    }
-  };
-
   return (
-    <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs animate-in fade-in" />
-        <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5 max-h-[90vh] overflow-y-auto">
-          {/* Header */}
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex flex-col gap-1 min-w-0 flex-1">
-              {lead.source && (
-                <div className="flex items-center">
-                  <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-zinc-800/90 text-zinc-300 border border-zinc-700/60 uppercase tracking-wide">
-                    {lead.source}
-                  </span>
-                </div>
-              )}
-              <Dialog.Title className="text-base font-semibold text-zinc-100 leading-snug break-words">
-                {lead.name}
-              </Dialog.Title>
-              <Dialog.Description className="sr-only">
-                Detailed inspection and contact actions for lead {lead.name}
-              </Dialog.Description>
-            </div>
-            <Dialog.Close
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer shrink-0 focus:outline-none"
-              aria-label="Close"
-            >
-              <X className="h-4 w-4" />
-            </Dialog.Close>
-          </div>
-
-          {/* Opportunity Banner if !lead.website */}
-          {!lead.website && (
-            <div className="bg-brand/10 border border-brand/25 text-brand rounded-xl p-3 text-xs flex items-center gap-2">
-              <Sparkles className="h-4 w-4 shrink-0 text-brand" />
-              <span>No website detected. High-conversion prospect for web development and outreach!</span>
-            </div>
-          )}
-
-          {/* 1-Click WhatsApp Pitch Generator */}
-          {sanitizedPhone.length >= 7 && (
-            <div className="bg-surface-alt border border-border/80 rounded-xl p-3 flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200">
-                  <MessageSquare className="h-3.5 w-3.5 text-[#25D366]" />
-                  <span>Quick Outreach Pitch</span>
-                </div>
-                <span className="text-[10px] text-zinc-500 font-mono">+{sanitizedPhone}</span>
+    <>
+      <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs animate-in fade-in" />
+          <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5 max-h-[90vh] overflow-y-auto">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-col gap-1 min-w-0 flex-1">
+                {lead.source && (
+                  <div className="flex items-center">
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-zinc-800/90 text-zinc-300 border border-zinc-700/60 uppercase tracking-wide">
+                      {lead.source}
+                    </span>
+                  </div>
+                )}
+                <Dialog.Title className="text-base font-semibold text-zinc-100 leading-snug break-words">
+                  {lead.name}
+                </Dialog.Title>
+                <Dialog.Description className="sr-only">
+                  Detailed inspection and contact actions for lead {lead.name}
+                </Dialog.Description>
               </div>
+              <Dialog.Close
+                onClick={onClose}
+                className="rounded-lg p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer shrink-0 focus:outline-none"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </Dialog.Close>
+            </div>
 
-              <textarea
-                rows={3}
-                value={pitchText}
-                onChange={(e) => setPitchText(e.target.value)}
-                className="w-full rounded-lg bg-input border border-border/60 p-2 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-[#25D366]/60 focus:ring-1 focus:ring-[#25D366]/30 resize-none font-sans leading-relaxed"
-                placeholder="Type outreach pitch message..."
-              />
+            {/* Opportunity Banner if !lead.website */}
+            {!lead.website && (
+              <div className="bg-brand/10 border border-brand/25 text-brand rounded-xl p-3 text-xs flex items-center gap-2">
+                <Sparkles className="h-4 w-4 shrink-0 text-brand" />
+                <span>No website detected. High-conversion prospect for web development and outreach!</span>
+              </div>
+            )}
 
+            {/* Create WhatsApp Pitch Action Button */}
+            {sanitizedPhone.length >= 7 && (
               <button
                 type="button"
-                onClick={handleSendWhatsApp}
-                className="w-full h-8.5 rounded-lg bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.99] text-black font-bold text-xs flex items-center justify-center gap-1.5 transition-all duration-150 shadow-xs cursor-pointer"
+                onClick={() => setIsPitchModalOpen(true)}
+                className="w-full h-10 rounded-xl bg-surface-alt hover:bg-zinc-800 border border-emerald-500/30 text-emerald-400 hover:text-emerald-300 font-medium text-xs flex items-center justify-center gap-2 transition-all duration-150 shadow-xs cursor-pointer"
               >
-                <WhatsAppIcon className="h-3.5 w-3.5" />
-                <span>Send Pitch via WhatsApp</span>
+                <MessageSquare className="h-4 w-4 text-[#25D366]" />
+                <span>Create WhatsApp Pitch</span>
               </button>
-            </div>
-          )}
+            )}
 
           {/* Contact Fields */}
           <div className="flex flex-col gap-2">
@@ -259,5 +225,12 @@ export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps)
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
+
+    <WhatsAppPitchModal
+      lead={lead}
+      isOpen={isPitchModalOpen}
+      onClose={() => setIsPitchModalOpen(false)}
+    />
+  </>
   );
 }
