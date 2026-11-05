@@ -14,7 +14,7 @@ import {
 } from './storage';
 import { navigateTabAndScrape, sendStartScrapingWithRetry } from './navigation';
 
-export type { Lead, SearchGroup, KnownLeads, ExtractionStatus, ExtractionLimit } from '@/types/lead';
+export type { Lead, SearchGroup, KnownLeads, ExtractionStatus, ExtractionLimit, PlatformType } from '@/types/lead';
 
 // ── Tab Lifecycle Cleanups ───────────────────────────────────────────────────
 chrome.tabs.onRemoved.addListener(async (tabId) => {
@@ -35,8 +35,26 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
   // ── START_SEARCH: navigate tab if needed then trigger scraper ──────────────
   if (req.type === 'START_SEARCH') {
-    const { query, tabId, limit } = req;
-    const targetUrl = `https://www.google.com/maps/search/${encodeURIComponent(query)}/`;
+    const { query, tabId, limit, platform = 'Google Maps' } = req;
+    
+    let targetUrl = '';
+    const cleanQ = encodeURIComponent((query || '').trim());
+
+    switch (platform) {
+      case 'Facebook':
+        targetUrl = `https://www.facebook.com/search/pages/?q=${cleanQ}`;
+        break;
+      case 'LinkedIn':
+        targetUrl = `https://www.linkedin.com/search/results/companies/?keywords=${cleanQ}`;
+        break;
+      case 'Instagram':
+        targetUrl = `https://www.instagram.com/explore/tags/${cleanQ.replace(/%20|\+/g, '')}/`;
+        break;
+      case 'Google Maps':
+      default:
+        targetUrl = `https://www.google.com/maps/search/${cleanQ}/`;
+        break;
+    }
 
     const handleNavigation = async (validTabId: number) => {
       await setExtractionStatus({
@@ -44,6 +62,7 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
         activeQuery: query || '',
         activeTabId: validTabId,
         limit: limit ?? 0,
+        platform,
       });
 
       const knownLeads = await getKnownLeadsForQuery(query || '');
@@ -55,14 +74,10 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
           return;
         }
 
-        if (tab.url && tab.url.includes('google.com/maps/search/')) {
-          if (tab.url !== targetUrl) {
-            navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit);
-          } else {
-            sendStartScrapingWithRetry(validTabId, query, knownLeads, limit);
-          }
+        if (tab.url && tab.url === targetUrl) {
+          sendStartScrapingWithRetry(validTabId, query, knownLeads, limit, platform);
         } else {
-          navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit);
+          navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit, platform);
         }
       });
     };

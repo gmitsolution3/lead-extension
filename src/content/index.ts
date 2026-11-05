@@ -1,5 +1,6 @@
-import type { KnownLeads, ExtractionLimit } from '@/types/lead';
+import type { KnownLeads, ExtractionLimit, PlatformType } from '@/types/lead';
 import { scrapeGoogleMaps } from './mapsScraper';
+import { scrapeFacebookPages } from './facebookScraper';
 import { scrapeGenericPage } from './genericScraper';
 
 try {
@@ -7,11 +8,20 @@ try {
   console.log('[LeadScraper] Content script loaded on:', window.location.href);
 
   // ── Main orchestrator ──────────────────────────────────────────────────────
-  async function startScrapeProcess(knownLeads?: KnownLeads, limit?: ExtractionLimit) {
-    const isMaps =
-      window.location.hostname.includes('google.com') &&
-      window.location.pathname.includes('/maps');
-    if (isMaps) {
+  async function startScrapeProcess(
+    knownLeads?: KnownLeads,
+    limit?: ExtractionLimit,
+    platform?: PlatformType
+  ) {
+    const host = window.location.hostname.toLowerCase();
+    const path = window.location.pathname.toLowerCase();
+
+    if (platform === 'Facebook' || host.includes('facebook.com')) {
+      await scrapeFacebookPages(() => isExtracting, knownLeads, limit || 0);
+    } else if (
+      platform === 'Google Maps' ||
+      (host.includes('google.com') && path.includes('/maps'))
+    ) {
       await scrapeGoogleMaps(() => isExtracting, knownLeads, limit || 0);
     } else {
       await scrapeGenericPage();
@@ -31,7 +41,7 @@ try {
           return true;
         }
         isExtracting = true;
-        startScrapeProcess(req.knownLeads, req.limit)
+        startScrapeProcess(req.knownLeads, req.limit, req.platform)
           .catch((err) => {
             console.error('[LeadScraper] Error:', err);
             chrome.runtime.sendMessage(

@@ -1,5 +1,5 @@
-import { useState, useMemo, useRef } from 'react';
-import { ArrowLeft, Trash2, Search, X, Download, Upload } from 'lucide-react';
+import { useState, useMemo, useRef, useEffect } from 'react';
+import { ArrowLeft, Trash2, Search, X, Download, Upload, ChevronDown } from 'lucide-react';
 import type { Lead, SearchGroup } from '@/types/lead';
 import { LeadCard } from './LeadCard';
 
@@ -39,7 +39,31 @@ export function SearchDetailView({
 }: SearchDetailViewProps) {
   const [filterText, setFilterText] = useState('');
   const [filterNoWebsiteOnly, setFilterNoWebsiteOnly] = useState(false);
+  const [filterSource, setFilterSource] = useState<string>('ALL');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setFilterSource('ALL');
+    setFilterText('');
+    setFilterNoWebsiteOnly(false);
+  }, [group.id]);
+
+  const availableSources = useMemo(() => {
+    const set = new Set<string>();
+    group.leads.forEach((l) => {
+      if (l.source) set.add(l.source);
+    });
+    return Array.from(set);
+  }, [group.leads]);
+
+  const sourceCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    group.leads.forEach((l) => {
+      const src = l.source || 'Unknown';
+      counts[src] = (counts[src] || 0) + 1;
+    });
+    return counts;
+  }, [group.leads]);
 
   const noWebsiteCount = useMemo(
     () => group.leads.filter((l) => !l.website).length,
@@ -49,7 +73,13 @@ export function SearchDetailView({
   const filteredLeads = useMemo(() => {
     const term = filterText.toLowerCase().trim();
     return group.leads.filter((lead) => {
+      // 1. Source filter
+      if (filterSource !== 'ALL' && lead.source !== filterSource) {
+        return false;
+      }
+      // 2. No website filter
       if (filterNoWebsiteOnly && lead.website) return false;
+      // 3. Text search filter
       if (!term) return true;
       if (term === 'no website' || term === 'missing website') {
         return !lead.website;
@@ -62,7 +92,7 @@ export function SearchDetailView({
         (lead.address || '').toLowerCase().includes(term)
       );
     });
-  }, [group.leads, filterText, filterNoWebsiteOnly]);
+  }, [group.leads, filterText, filterNoWebsiteOnly, filterSource]);
 
   const handleDeleteGroup = () => {
     const confirmed = window.confirm(
@@ -130,6 +160,36 @@ export function SearchDetailView({
             </button>
           )}
         </div>
+
+        {/* Platform Source Filter */}
+        {availableSources.length > 1 && (
+          <div className="relative shrink-0">
+            <select
+              value={filterSource}
+              onChange={(e) => setFilterSource(e.target.value)}
+              className={`text-[11px] h-8 pl-2.5 pr-6 rounded-lg font-medium transition-all duration-150 cursor-pointer appearance-none focus:outline-none ${
+                filterSource !== 'ALL'
+                  ? 'bg-brand/10 border border-brand/35 text-brand shadow-xs'
+                  : 'bg-surface-alt border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700'
+              }`}
+              title="Filter leads by platform source"
+            >
+              <option value="ALL" className="bg-surface text-zinc-200">
+                Source: All ({group.leads.length})
+              </option>
+              {availableSources.map((src) => {
+                const count = sourceCounts[src] || 0;
+                const displayName = src === 'Google Maps' ? 'Maps' : src;
+                return (
+                  <option key={src} value={src} className="bg-surface text-zinc-200">
+                    {displayName} ({count})
+                  </option>
+                );
+              })}
+            </select>
+            <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-3 w-3 text-zinc-500 pointer-events-none" />
+          </div>
+        )}
 
         {noWebsiteCount > 0 && (
           <button

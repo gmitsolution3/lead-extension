@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import type { SearchGroup, Status, ExtractionStatusResponse, ExtractionLimit } from '@/types/lead';
+import type { SearchGroup, Status, ExtractionStatusResponse, ExtractionLimit, PlatformType } from '@/types/lead';
 import { sendMessageWithRetry } from '@/lib/messaging';
 import { parseLeadsFromCsv } from '@/lib/exporters';
 
@@ -8,11 +8,13 @@ export type ActiveView =
   | { name: 'GROUP_DETAIL'; groupId: string };
 
 // Detect which platform is open in the active tab
-export function detectPlatform(url: string): string {
-  if (url.includes('google.com/maps')) return 'Google Maps';
-  if (url.includes('facebook.com')) return 'Facebook';
-  if (url.includes('linkedin.com')) return 'LinkedIn';
-  return 'Unknown';
+export function detectPlatform(url: string): PlatformType {
+  const lower = (url || '').toLowerCase();
+  if (lower.includes('google.com/maps')) return 'Google Maps';
+  if (lower.includes('facebook.com')) return 'Facebook';
+  if (lower.includes('linkedin.com')) return 'LinkedIn';
+  if (lower.includes('instagram.com')) return 'Instagram';
+  return 'Google Maps';
 }
 
 export function useExtraction() {
@@ -21,7 +23,8 @@ export function useExtraction() {
   const [query, setQuery] = useState('');
   const [searchGroups, setSearchGroups] = useState<SearchGroup[]>([]);
   const [currentView, setCurrentView] = useState<ActiveView>({ name: 'HOME' });
-  const [platform, setPlatform] = useState('Unknown');
+  const [platform, setPlatform] = useState<PlatformType>('Google Maps');
+  const [selectedPlatform, setSelectedPlatform] = useState<PlatformType>('Google Maps');
   const [tabId, setTabId] = useState<number | null>(null);
 
   const [limit, setLimit] = useState<ExtractionLimit>(() => {
@@ -54,7 +57,11 @@ export function useExtraction() {
       chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
         if (chrome.runtime.lastError) return;
         const tab = tabs[0];
-        if (tab?.url) setPlatform(detectPlatform(tab.url));
+        if (tab?.url) {
+          const detected = detectPlatform(tab.url);
+          setPlatform(detected);
+          setSelectedPlatform(detected);
+        }
         if (tab?.id) setTabId(tab.id);
       });
     } catch {
@@ -73,6 +80,9 @@ export function useExtraction() {
         }
         if (res.activeTabId) {
           setTabId(res.activeTabId);
+        }
+        if (res.platform) {
+          setSelectedPlatform(res.platform);
         }
       }
     });
@@ -161,10 +171,11 @@ export function useExtraction() {
   }, []);
 
   // ── Start extraction (Auto-route to Search Detail View) ───────────────────
-  const handleStart = (limitOverride?: ExtractionLimit) => {
+  const handleStart = (limitOverride?: ExtractionLimit, platformOverride?: PlatformType) => {
     if (!query.trim()) return;
     const trimmed = query.trim();
     const effectiveLimit = limitOverride !== undefined ? limitOverride : limit;
+    const effectivePlatform = platformOverride || selectedPlatform;
     setStatus('extracting');
     setErrorMsg('');
     pendingGroupQueryRef.current = trimmed;
@@ -180,7 +191,13 @@ export function useExtraction() {
 
     const sendStartCmd = (targetTabId: number) => {
       sendMessageWithRetry(
-        { type: 'START_SEARCH', query: trimmed, tabId: targetTabId, limit: effectiveLimit },
+        {
+          type: 'START_SEARCH',
+          query: trimmed,
+          tabId: targetTabId,
+          limit: effectiveLimit,
+          platform: effectivePlatform,
+        },
         (res) => {
           if (!res) {
             setStatus('error');
@@ -310,12 +327,14 @@ export function useExtraction() {
 
   const isExtracting = status === 'extracting';
   const platformColor =
-    platform === 'Google Maps'
+    selectedPlatform === 'Google Maps'
       ? '#34a853'
-      : platform === 'Facebook'
+      : selectedPlatform === 'Facebook'
       ? '#1877f2'
-      : platform === 'LinkedIn'
+      : selectedPlatform === 'LinkedIn'
       ? '#0a66c2'
+      : selectedPlatform === 'Instagram'
+      ? '#e1306c'
       : '#6b7280';
 
   const totalLeadsCount = useMemo(
@@ -340,8 +359,11 @@ export function useExtraction() {
     currentView,
     openGroup,
     goBack,
-    platform,
+    platform: selectedPlatform,
+    detectedPlatform: platform,
     platformColor,
+    selectedPlatform,
+    setSelectedPlatform,
     tabId,
     isExtracting,
     totalLeadsCount,

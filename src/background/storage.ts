@@ -151,10 +151,17 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
   const cleanCandWa = extractPhoneDigits(candidate.whatsapp || '') || normalizeUrl(candidate.whatsapp || '');
 
   return existingLeads.findIndex((l) => {
-    // a) Phone match: digits length >= 7 and identical
+    // a) Phone match: digits length >= 7 and identical (or matching 10-digit national number)
     const exDigits = extractPhoneDigits(l.phone || '');
-    if (candDigits.length >= 7 && exDigits.length >= 7 && candDigits === exDigits) {
-      return true;
+    if (candDigits.length >= 7 && exDigits.length >= 7) {
+      if (candDigits === exDigits) return true;
+      if (
+        candDigits.length >= 10 &&
+        exDigits.length >= 10 &&
+        candDigits.slice(-10) === exDigits.slice(-10)
+      ) {
+        return true;
+      }
     }
 
     // b) Facebook match: both have non-empty Facebook URLs (length > 12) and are identical

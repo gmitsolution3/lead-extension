@@ -47,9 +47,15 @@ export function Header({ platform, platformColor }: HeaderProps) {
       </div>
 
       <p className="text-xs text-zinc-400 mt-2 font-normal leading-relaxed">
-        {isGoogleMaps
+        {platform === 'Google Maps'
           ? 'Scrapes all results from the active Google Maps search'
-          : 'Open Google Maps in this tab to start scraping'}
+          : platform === 'Facebook'
+          ? 'Scrapes Facebook pages and contact details from search'
+          : platform === 'LinkedIn'
+          ? 'Scrapes company profiles and insights from search'
+          : platform === 'Instagram'
+          ? 'Scrapes profile leads and tags from search'
+          : 'Ready to extract leads from search results'}
       </p>
     </div>
   );

@@ -65,6 +65,7 @@ src/
     WhatsAppPitchModal.tsx
   content/
     domUtils.ts
+    facebookScraper.ts
     genericScraper.ts
     index.ts
     mapsScraper.ts
@@ -101,125 +102,428 @@ vite.config.ts
 <files>
 This section contains the contents of the repository's files.
 
-<file path="src/components/WhatsAppPitchModal.tsx">
-import { useState, useEffect } from 'react';
-import { Dialog } from '@base-ui/react';
-import { X } from 'lucide-react';
-import type { Lead } from '@/types/lead';
+<file path="src/content/facebookScraper.ts">
+import type { Lead, KnownLeads, ExtractionLimit } from '@/types/lead';
+import { generateLeadId } from '@/types/lead';
+import {
+  jitter,
+  sleep,
+  PHONE_REGEX,
+  EMAIL_REGEX,
+  normalizeName,
+  namesMatch,
+  parseCardName,
+  saveLead,
+} from './domUtils';
+import {
+  extractInstagram,
+  extractLinkedIn,
+  extractWhatsApp,
+  isInternalGoogleDomain,
+  isSocialSharingOrExcluded,
+} from '@/lib/url';
 
-interface WhatsAppPitchModalProps {
-  lead: Lead | null;
-  isOpen: boolean;
-  onClose: () => void;
-}
-
-function WhatsAppIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-    </svg>
-  );
-}
-
-export function WhatsAppPitchModal({ lead, isOpen, onClose }: WhatsAppPitchModalProps) {
-  const sanitizedPhone = (lead?.whatsapp || lead?.phone || '').replace(/\D/g, '');
-  const [pitchText, setPitchText] = useState('');
-
-  useEffect(() => {
-    if (!lead) return;
-    const defaultPitch = !lead.website
-      ? `Hi ${lead.name}, I came across your business listing on Google Maps. I noticed you don't have an active website yet. We help local businesses build high-converting websites to get more customers. Would you be open to a quick chat?`
-      : `Hi ${lead.name}, I came across your business listing on Google Maps. We help local businesses upgrade their online presence and get more customers. Would you be open to a quick chat?`;
-    setPitchText(defaultPitch);
-  }, [lead]);
-
-  if (!lead) return null;
-
-  const handleSendWhatsApp = () => {
-    if (!sanitizedPhone) return;
-    const url = `https://wa.me/${sanitizedPhone}?text=${encodeURIComponent(pitchText)}`;
-    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
-      chrome.tabs.create({ url });
-    } else {
-      window.open(url, '_blank', 'noopener,noreferrer');
+// ── Clean Facebook Page URL ─────────────────────────────────────────────────
+export function cleanFacebookPageUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  try {
+    let target = rawUrl.trim();
+    if (target.startsWith('/')) {
+      target = 'https://www.facebook.com' + target;
     }
-    onClose();
+    const parsed = new URL(target);
+    const host = parsed.hostname.toLowerCase();
+    if (!host.includes('facebook.com') && !host.includes('fb.com')) {
+      return '';
+    }
+
+    // Keep ?id= for profile.php
+    if (parsed.pathname === '/profile.php') {
+      const id = parsed.searchParams.get('id');
+      return id ? `https://www.facebook.com/profile.php?id=${id}` : 'https://www.facebook.com/profile.php';
+    }
+
+    // Strip tracking parameters
+    return `https://www.facebook.com${parsed.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return rawUrl;
+  }
+}
+
+// ── Unwrap Facebook Outbound Link (l.facebook.com/l.php?u=...) ───────────────
+export function unwrapFacebookOutboundUrl(rawUrl: string): string {
+  if (!rawUrl) return '';
+  try {
+    let target = rawUrl.trim();
+    if (target.startsWith('//')) {
+      target = 'https:' + target;
+    }
+    const parsed = new URL(target);
+    const host = parsed.hostname.toLowerCase();
+    if (
+      (host.includes('facebook.com') || host.includes('fb.com')) &&
+      (parsed.pathname === '/l.php' || parsed.pathname.endsWith('/l.php') || parsed.pathname.includes('/flx/warn'))
+    ) {
+      const u = parsed.searchParams.get('u');
+      if (u) return decodeURIComponent(u);
+    }
+  } catch {
+    // ignore
+  }
+  return rawUrl;
+}
+
+// Filter out internal Facebook system / utility links
+function isFacebookSystemLink(url: string): boolean {
+  if (!url) return true;
+  const lower = url.toLowerCase();
+  const excludedPaths = [
+    '/sharer',
+    '/dialog',
+    '/login',
+    '/recover',
+    '/help',
+    '/hashtag',
+    '/policies',
+    '/settings',
+    '/photo',
+    '/photos',
+    '/watch',
+    '/groups',
+    '/ads',
+    '/terms',
+    '/privacy',
+    '/messages',
+    '/notifications',
+    '/bookmarks',
+    '/gaming',
+    '/marketplace',
+    '/events',
+    '/fundraisers',
+  ];
+  return excludedPaths.some((p) => lower.includes(p));
+}
+
+// ── Extract Data from a Facebook Search Result Card ──────────────────────────
+export function extractFromFacebookCard(card: Element): Lead | null {
+  if (!card) return null;
+
+  // 1. Identify the Page Anchor
+  const anchors = Array.from(card.querySelectorAll<HTMLAnchorElement>('a[href]'));
+  const pageAnchor = anchors.find((a) => {
+    const href = a.getAttribute('href') || a.href || '';
+    if (!href || href === '#' || href.startsWith('javascript:')) return false;
+    if (isFacebookSystemLink(href)) return false;
+    // Prefer anchors pointing to page paths
+    return (
+      (href.includes('facebook.com/') || href.startsWith('/')) &&
+      !href.includes('/search/') &&
+      (a.getAttribute('role') === 'link' || a.querySelector('h2, h3, strong, span[dir="auto"]'))
+    );
+  }) || anchors.find((a) => {
+    const href = a.getAttribute('href') || a.href || '';
+    return (
+      (href.includes('facebook.com/') || href.startsWith('/')) &&
+      !isFacebookSystemLink(href) &&
+      !href.includes('/search/')
+    );
+  });
+
+  if (!pageAnchor) return null;
+
+  const rawPageHref = pageAnchor.getAttribute('href') || pageAnchor.href || '';
+  const pageUrl = cleanFacebookPageUrl(rawPageHref);
+  if (!pageUrl) return null;
+
+  // 2. Extract Business / Page Name
+  const headingEl =
+    card.querySelector('h2, h3, [role="heading"]') ||
+    pageAnchor.querySelector('h2, h3, strong, span[dir="auto"]') ||
+    pageAnchor;
+
+  let rawName = headingEl?.textContent?.trim() || '';
+  if (!rawName) {
+    rawName = pageAnchor.getAttribute('aria-label') || '';
+  }
+  const name = parseCardName(rawName);
+  if (!name || name.length < 2) return null;
+
+  // 3. Scan Text, Snippets, Category, Phone, Email & Address
+  const cardText = card.textContent || '';
+  let phone = '';
+  let email = '';
+  let website = '';
+  let address = '';
+  let whatsapp: string | undefined;
+  let instagram: string | undefined;
+  let linkedin: string | undefined;
+
+  // Phone regex on full card text
+  const phoneMatches = cardText.match(PHONE_REGEX);
+  if (phoneMatches) {
+    const valid = phoneMatches.find((p) => {
+      const d = p.replace(/\D/g, '');
+      return d.length >= 7 && d.length <= 15;
+    });
+    if (valid) phone = valid.trim();
+  }
+
+  // Email regex on card text
+  const emailMatches = cardText.match(EMAIL_REGEX);
+  if (emailMatches) {
+    email = emailMatches[0].trim();
+  }
+
+  // 4. Inspect Anchors for Tel, Mailto, WhatsApp, Socials & External Website
+  for (const a of anchors) {
+    const href = a.getAttribute('href') || a.href || '';
+    if (!href) continue;
+
+    // Tel
+    if (href.startsWith('tel:') && !phone) {
+      phone = href.replace(/^tel:/i, '').trim();
+    }
+
+    // Mailto
+    if (href.startsWith('mailto:') && !email) {
+      email = href.replace(/^mailto:/i, '').split('?')[0].trim();
+    }
+
+    // WhatsApp
+    const wa = extractWhatsApp(href);
+    if (wa && !whatsapp) {
+      whatsapp = wa;
+      if (!phone) {
+        const digits = wa.replace(/\D/g, '');
+        if (digits.length >= 7) phone = digits;
+      }
+    }
+
+    // Instagram
+    const ig = extractInstagram(href);
+    if (ig && !instagram) {
+      instagram = ig;
+    }
+
+    // LinkedIn
+    const li = extractLinkedIn(href);
+    if (li && !linkedin) {
+      linkedin = li;
+    }
+
+    // External Website
+    const unwrapped = unwrapFacebookOutboundUrl(href);
+    if (
+      unwrapped &&
+      /^https?:\/\//i.test(unwrapped) &&
+      !isInternalGoogleDomain(unwrapped) &&
+      !isSocialSharingOrExcluded(unwrapped)
+    ) {
+      const lower = unwrapped.toLowerCase();
+      const isFbOrMeta =
+        lower.includes('facebook.com') ||
+        lower.includes('fb.com') ||
+        lower.includes('meta.com') ||
+        lower.includes('instagram.com') ||
+        lower.includes('whatsapp.com');
+
+      if (!isFbOrMeta && !website) {
+        website = unwrapped;
+      }
+    }
+  }
+
+  // 5. Extract Address & Category from metadata / snippets
+  const textElements = Array.from(card.querySelectorAll('span[dir="auto"], div[dir="auto"]'))
+    .map((el) => el.textContent?.trim() || '')
+    .filter(Boolean);
+
+  for (const text of textElements) {
+    if (text === name || text === rawName) continue;
+
+    // Check for delimiter-separated segments: e.g. "Pet store · Mirpur, Dhaka · 01784000999"
+    const segments = text.split(/[·•|]/).map((s) => s.trim()).filter(Boolean);
+    for (const seg of segments) {
+      // Look for address indicators (Dhaka, Road, Street, Ave, Sector, Block, Bangladesh, etc.)
+      const isLocation =
+        /\b(?:dhaka|chittagong|sylhet|rajshahi|khulna|barisal|rangpur|mymensingh|comilla|mirpur|gulshan|banani|dhanmondi|uttara|mohammadpur|road|street|st|lane|ave|avenue|sector|block|bd|bangladesh)\b/i.test(
+          seg
+        ) || /(?:ঢাকা|মিরপুর|গুলশান|বনানী|ধানমন্ডি|উত্তরা|রোড|ব্লক|সেক্টর)/.test(seg);
+
+      const isMeta =
+        seg.includes('followers') ||
+        seg.includes('likes') ||
+        seg.includes('following') ||
+        seg.toLowerCase().includes('closed') ||
+        seg.toLowerCase().includes('open');
+
+      if (isLocation && !isMeta && !address) {
+        address = seg;
+      }
+    }
+  }
+
+  return {
+    id: generateLeadId(),
+    source: 'Facebook',
+    name,
+    phone,
+    email,
+    website, // Preserves '' if no external website exists (crucial prospect invariant)
+    address: address || undefined,
+    facebook: pageUrl,
+    whatsapp: whatsapp || undefined,
+    instagram: instagram || undefined,
+    linkedin: linkedin || undefined,
   };
+}
 
-  return (
-    <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-60 bg-black/80 backdrop-blur-xs animate-in fade-in" />
-        <Dialog.Popup className="fixed left-1/2 top-1/2 z-60 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5">
-          {/* Header */}
-          <div className="flex items-start justify-between gap-3">
-            <div className="flex flex-col gap-1 min-w-0 flex-1">
-              <div className="flex items-center gap-1.5">
-                <WhatsAppIcon className="h-4 w-4 text-[#25D366] shrink-0" />
-                <Dialog.Title className="text-sm font-semibold text-zinc-100">
-                  WhatsApp Outreach Pitch
-                </Dialog.Title>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs text-zinc-300 font-medium truncate max-w-[180px]">
-                  {lead.name}
-                </span>
-                {sanitizedPhone && (
-                  <span className="text-[10px] text-zinc-400 font-mono px-1.5 py-0.5 rounded bg-surface-alt border border-border/60">
-                    +{sanitizedPhone}
-                  </span>
-                )}
-              </div>
-              <Dialog.Description className="sr-only">
-                Customize and send a WhatsApp pitch message to {lead.name}
-              </Dialog.Description>
-            </div>
-            <Dialog.Close
-              onClick={onClose}
-              className="rounded-lg p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer shrink-0 focus:outline-none"
-              aria-label="Close"
-            >
-              <X className="h-4 w-4" />
-            </Dialog.Close>
-          </div>
+// ── Locate Facebook Result Cards in the DOM ──────────────────────────────────
+export function findFacebookCards(root: ParentNode = document): Element[] {
+  // Try targeted feed / article / search pagelet containers
+  const cardSelectors = [
+    'div[role="feed"] > div',
+    'div[role="article"]',
+    'div[data-pagelet*="Search"] > div',
+    'div[data-pagelet*="Search"] div[role="feed"] > div',
+    'div[data-visualcompletion="ignore-dynamic-rendering"]',
+  ];
 
-          {/* Message Area */}
-          <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-medium text-zinc-400">
-              Pitch Copy
-            </label>
-            <textarea
-              rows={4}
-              value={pitchText}
-              onChange={(e) => setPitchText(e.target.value)}
-              className="w-full rounded-xl bg-input border border-border/80 p-3 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-[#25D366]/60 focus:ring-1 focus:ring-[#25D366]/30 resize-none font-sans leading-relaxed"
-              placeholder="Type outreach pitch message..."
-            />
-          </div>
+  for (const sel of cardSelectors) {
+    const els = Array.from(root.querySelectorAll(sel));
+    // Filter to elements that contain at least one anchor with facebook link
+    const valid = els.filter((el) => {
+      const a = el.querySelector('a[href*="facebook.com/"], a[href^="/"]');
+      return !!a && !isFacebookSystemLink(a.getAttribute('href') || '');
+    });
+    if (valid.length > 0) return valid;
+  }
 
-          {/* Action Buttons */}
-          <div className="flex items-center gap-2 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 h-9 rounded-xl bg-surface-alt hover:bg-zinc-800 border border-border/60 text-zinc-300 text-xs font-medium transition cursor-pointer"
-            >
-              Cancel
-            </button>
-            <button
-              type="button"
-              onClick={handleSendWhatsApp}
-              disabled={!sanitizedPhone || !pitchText.trim()}
-              className="flex-2 h-9 rounded-xl bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-all duration-150 shadow-xs cursor-pointer"
-            >
-              <WhatsAppIcon className="h-3.5 w-3.5 text-white" />
-              <span>Send Pitch via WhatsApp</span>
-            </button>
-          </div>
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+  // Fallback: Find cards by walking up from candidate page links
+  const pageLinks = Array.from(
+    root.querySelectorAll<HTMLAnchorElement>('a[role="link"], a[href*="/pages/"]')
+  ).filter((a) => {
+    const h = a.getAttribute('href') || '';
+    return h && !isFacebookSystemLink(h) && !h.includes('/search/');
+  });
+
+  const cards: Element[] = [];
+  const seen = new Set<Element>();
+
+  for (const link of pageLinks) {
+    let cur: Element | null = link;
+    let cardWrapper: Element | null = null;
+    for (let depth = 0; depth < 6 && cur; depth++) {
+      if (
+        cur.getAttribute('role') === 'article' ||
+        cur.parentElement?.getAttribute('role') === 'feed'
+      ) {
+        cardWrapper = cur;
+        break;
+      }
+      cur = cur.parentElement;
+    }
+    const finalCard = cardWrapper || link.closest('div[role="feed"] > div') || link.parentElement;
+    if (finalCard && !seen.has(finalCard)) {
+      seen.add(finalCard);
+      cards.push(finalCard);
+    }
+  }
+
+  return cards;
+}
+
+// ── Main Facebook Scraper Engine ─────────────────────────────────────────────
+export async function scrapeFacebookPages(
+  isActive: () => boolean,
+  knownLeads?: KnownLeads,
+  limit: ExtractionLimit = 0
+) {
+  console.log('[LeadScraper][FB] Starting Facebook Pages extraction. Limit:', limit);
+
+  const knownPhoneDigitsSet = new Set<string>(
+    (knownLeads?.phoneDigits || []).map((d) => d.replace(/\D/g, ''))
   );
+  const knownNamesSet = new Set<string>((knownLeads?.normalizedNames || []).map(normalizeName));
+
+  let newlyCollectedCount = 0;
+  let consecutiveStalls = 0;
+  let lastScrollHeight = 0;
+
+  // Wait for initial content to populate
+  await sleep(2500);
+
+  while (isActive()) {
+    const cards = findFacebookCards();
+    let processedInThisBatch = 0;
+
+    for (const card of cards) {
+      if (!isActive()) break;
+
+      // Check if limit already satisfied
+      if (limit > 0 && newlyCollectedCount >= limit) {
+        console.log(`[LeadScraper][FB] Target limit of ${limit} reached. Stopping.`);
+        return;
+      }
+
+      if (card.hasAttribute('data-lead-processed')) {
+        continue;
+      }
+      card.setAttribute('data-lead-processed', 'true');
+
+      const lead = extractFromFacebookCard(card);
+      if (!lead || !lead.name) continue;
+
+      // Fast-skipping known leads
+      const normName = normalizeName(lead.name);
+      const phoneDigits = (lead.phone || '').replace(/\D/g, '');
+
+      const isNameKnown = Array.from(knownNamesSet).some((k) => namesMatch(k, lead.name));
+      const isPhoneKnown = phoneDigits.length >= 7 && knownPhoneDigitsSet.has(phoneDigits);
+
+      if (isNameKnown || isPhoneKnown) {
+        console.log('[LeadScraper][FB] Skipping already-saved lead:', lead.name);
+        continue;
+      }
+
+      // Track newly seen
+      if (normName) knownNamesSet.add(normName);
+      if (phoneDigits.length >= 7) knownPhoneDigitsSet.add(phoneDigits);
+
+      // Save lead through unified background queue
+      saveLead(lead);
+      newlyCollectedCount++;
+      processedInThisBatch++;
+
+      // Brief humanized pause between card saves
+      await jitter(100, 300);
+    }
+
+    if (limit > 0 && newlyCollectedCount >= limit) {
+      console.log(`[LeadScraper][FB] Target limit of ${limit} leads reached. Done.`);
+      return;
+    }
+
+    // Scroll down to trigger Facebook infinite scroll
+    window.scrollBy({ top: 600, behavior: 'smooth' });
+
+    await jitter(1500, 2500);
+
+    const newHeight = document.documentElement.scrollHeight || document.body.scrollHeight;
+    if (newHeight === lastScrollHeight && processedInThisBatch === 0) {
+      consecutiveStalls++;
+      if (consecutiveStalls >= 5) {
+        console.log('[LeadScraper][FB] End of feed reached (5 stalls). Done.');
+        break;
+      }
+    } else {
+      consecutiveStalls = 0;
+    }
+
+    lastScrollHeight = newHeight;
+  }
+
+  console.log('[LeadScraper][FB] Extraction finished. Total collected:', newlyCollectedCount);
 }
 </file>
 
@@ -365,6 +669,128 @@ export {
   CardAction,
   CardDescription,
   CardContent,
+}
+</file>
+
+<file path="src/components/WhatsAppPitchModal.tsx">
+import { useState, useEffect } from 'react';
+import { Dialog } from '@base-ui/react';
+import { X } from 'lucide-react';
+import type { Lead } from '@/types/lead';
+
+interface WhatsAppPitchModalProps {
+  lead: Lead | null;
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+function WhatsAppIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+    </svg>
+  );
+}
+
+export function WhatsAppPitchModal({ lead, isOpen, onClose }: WhatsAppPitchModalProps) {
+  const sanitizedPhone = (lead?.whatsapp || lead?.phone || '').replace(/\D/g, '');
+  const [pitchText, setPitchText] = useState('');
+
+  useEffect(() => {
+    if (!lead) return;
+    const defaultPitch = !lead.website
+      ? `Hi ${lead.name}, I came across your business listing on Google Maps. I noticed you don't have an active website yet. We help local businesses build high-converting websites to get more customers. Would you be open to a quick chat?`
+      : `Hi ${lead.name}, I came across your business listing on Google Maps. We help local businesses upgrade their online presence and get more customers. Would you be open to a quick chat?`;
+    setPitchText(defaultPitch);
+  }, [lead]);
+
+  if (!lead) return null;
+
+  const handleSendWhatsApp = () => {
+    if (!sanitizedPhone) return;
+    const url = `https://wa.me/${sanitizedPhone}?text=${encodeURIComponent(pitchText)}`;
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+      chrome.tabs.create({ url });
+    } else {
+      window.open(url, '_blank', 'noopener,noreferrer');
+    }
+    onClose();
+  };
+
+  return (
+    <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="fixed inset-0 z-60 bg-black/80 backdrop-blur-xs animate-in fade-in" />
+        <Dialog.Popup className="fixed left-1/2 top-1/2 z-60 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5">
+          {/* Header */}
+          <div className="flex items-start justify-between gap-3">
+            <div className="flex flex-col gap-1 min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <WhatsAppIcon className="h-4 w-4 text-[#25D366] shrink-0" />
+                <Dialog.Title className="text-sm font-semibold text-zinc-100">
+                  WhatsApp Outreach Pitch
+                </Dialog.Title>
+              </div>
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs text-zinc-300 font-medium truncate max-w-[180px]">
+                  {lead.name}
+                </span>
+                {sanitizedPhone && (
+                  <span className="text-[10px] text-zinc-400 font-mono px-1.5 py-0.5 rounded bg-surface-alt border border-border/60">
+                    +{sanitizedPhone}
+                  </span>
+                )}
+              </div>
+              <Dialog.Description className="sr-only">
+                Customize and send a WhatsApp pitch message to {lead.name}
+              </Dialog.Description>
+            </div>
+            <Dialog.Close
+              onClick={onClose}
+              className="rounded-lg p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer shrink-0 focus:outline-none"
+              aria-label="Close"
+            >
+              <X className="h-4 w-4" />
+            </Dialog.Close>
+          </div>
+
+          {/* Message Area */}
+          <div className="flex flex-col gap-1.5">
+            <label className="text-[11px] font-medium text-zinc-400">
+              Pitch Copy
+            </label>
+            <textarea
+              rows={4}
+              value={pitchText}
+              onChange={(e) => setPitchText(e.target.value)}
+              className="w-full rounded-xl bg-input border border-border/80 p-3 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-[#25D366]/60 focus:ring-1 focus:ring-[#25D366]/30 resize-none font-sans leading-relaxed"
+              placeholder="Type outreach pitch message..."
+            />
+          </div>
+
+          {/* Action Buttons */}
+          <div className="flex items-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={onClose}
+              className="flex-1 h-9 rounded-xl bg-surface-alt hover:bg-zinc-800 border border-border/60 text-zinc-300 text-xs font-medium transition cursor-pointer"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={handleSendWhatsApp}
+              disabled={!sanitizedPhone || !pitchText.trim()}
+              className="flex-2 h-9 rounded-xl bg-[#25D366] hover:bg-[#20ba59] active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed text-white font-semibold text-xs flex items-center justify-center gap-1.5 transition-all duration-150 shadow-xs cursor-pointer"
+            >
+              <WhatsAppIcon className="h-3.5 w-3.5 text-white" />
+              <span>Send Pitch via WhatsApp</span>
+            </button>
+          </div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
 }
 </file>
 
@@ -957,7 +1383,7 @@ export async function enrichLeadEmail(lead: Lead): Promise<void> {
 </file>
 
 <file path="src/background/navigation.ts">
-import type { KnownLeads, ExtractionLimit } from '@/types/lead';
+import type { KnownLeads, ExtractionLimit, PlatformType } from '@/types/lead';
 import { setExtractionStatus } from './storage';
 
 export function sendStartScrapingWithRetry(
@@ -965,6 +1391,7 @@ export function sendStartScrapingWithRetry(
   query?: string,
   knownLeads?: KnownLeads,
   limit?: ExtractionLimit,
+  platform?: PlatformType,
   retries = 30
 ) {
   let attempts = 0;
@@ -994,7 +1421,7 @@ export function sendStartScrapingWithRetry(
       clearInterval(interval);
       chrome.tabs.sendMessage(
         tabId,
-        { action: 'START_SCRAPING', query, knownLeads, limit },
+        { action: 'START_SCRAPING', query, knownLeads, limit, platform },
         (res) => {
           if (chrome.runtime.lastError) {
             /* ignore */
@@ -1011,7 +1438,8 @@ export function navigateTabAndScrape(
   targetUrl: string,
   query?: string,
   knownLeads?: KnownLeads,
-  limit?: ExtractionLimit
+  limit?: ExtractionLimit,
+  platform?: PlatformType
 ) {
   let navigationHandled = false;
 
@@ -1020,7 +1448,7 @@ export function navigateTabAndScrape(
     navigationHandled = true;
     chrome.tabs.onUpdated.removeListener(onUpdated);
     clearTimeout(navTimeout);
-    sendStartScrapingWithRetry(tabId, query, knownLeads, limit);
+    sendStartScrapingWithRetry(tabId, query, knownLeads, limit, platform);
   };
 
   // Register listener BEFORE triggering navigation (fixes race condition)
@@ -1030,7 +1458,7 @@ export function navigateTabAndScrape(
   const navTimeout = setTimeout(() => {
     if (navigationHandled) return;
     chrome.tabs.onUpdated.removeListener(onUpdated);
-    sendStartScrapingWithRetry(tabId, query, knownLeads, limit);
+    sendStartScrapingWithRetry(tabId, query, knownLeads, limit, platform);
   }, 15000);
 
   chrome.tabs.update(tabId, { url: targetUrl }, () => {
@@ -1106,9 +1534,15 @@ export function Header({ platform, platformColor }: HeaderProps) {
       </div>
 
       <p className="text-xs text-zinc-400 mt-2 font-normal leading-relaxed">
-        {isGoogleMaps
+        {platform === 'Google Maps'
           ? 'Scrapes all results from the active Google Maps search'
-          : 'Open Google Maps in this tab to start scraping'}
+          : platform === 'Facebook'
+          ? 'Scrapes Facebook pages and contact details from search'
+          : platform === 'LinkedIn'
+          ? 'Scrapes company profiles and insights from search'
+          : platform === 'Instagram'
+          ? 'Scrapes profile leads and tags from search'
+          : 'Ready to extract leads from search results'}
       </p>
     </div>
   );
@@ -1116,8 +1550,8 @@ export function Header({ platform, platformColor }: HeaderProps) {
 </file>
 
 <file path="src/components/SearchDetailView.tsx">
-import { useState, useMemo, useRef } from 'react';
-import { ArrowLeft, Trash2, Search, X, Download, Upload } from 'lucide-react';
+import { useState, useMemo, useRef, useEffect } from 'react';
+import { ArrowLeft, Trash2, Search, X, Download, Upload, ChevronDown } from 'lucide-react';
 import type { Lead, SearchGroup } from '@/types/lead';
 import { LeadCard } from './LeadCard';
 
@@ -1157,7 +1591,31 @@ export function SearchDetailView({
 }: SearchDetailViewProps) {
   const [filterText, setFilterText] = useState('');
   const [filterNoWebsiteOnly, setFilterNoWebsiteOnly] = useState(false);
+  const [filterSource, setFilterSource] = useState<string>('ALL');
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    setFilterSource('ALL');
+    setFilterText('');
+    setFilterNoWebsiteOnly(false);
+  }, [group.id]);
+
+  const availableSources = useMemo(() => {
+    const set = new Set<string>();
+    group.leads.forEach((l) => {
+      if (l.source) set.add(l.source);
+    });
+    return Array.from(set);
+  }, [group.leads]);
+
+  const sourceCounts = useMemo(() => {
+    const counts: Record<string, number> = {};
+    group.leads.forEach((l) => {
+      const src = l.source || 'Unknown';
+      counts[src] = (counts[src] || 0) + 1;
+    });
+    return counts;
+  }, [group.leads]);
 
   const noWebsiteCount = useMemo(
     () => group.leads.filter((l) => !l.website).length,
@@ -1167,7 +1625,13 @@ export function SearchDetailView({
   const filteredLeads = useMemo(() => {
     const term = filterText.toLowerCase().trim();
     return group.leads.filter((lead) => {
+      // 1. Source filter
+      if (filterSource !== 'ALL' && lead.source !== filterSource) {
+        return false;
+      }
+      // 2. No website filter
       if (filterNoWebsiteOnly && lead.website) return false;
+      // 3. Text search filter
       if (!term) return true;
       if (term === 'no website' || term === 'missing website') {
         return !lead.website;
@@ -1180,7 +1644,7 @@ export function SearchDetailView({
         (lead.address || '').toLowerCase().includes(term)
       );
     });
-  }, [group.leads, filterText, filterNoWebsiteOnly]);
+  }, [group.leads, filterText, filterNoWebsiteOnly, filterSource]);
 
   const handleDeleteGroup = () => {
     const confirmed = window.confirm(
@@ -1248,6 +1712,36 @@ export function SearchDetailView({
             </button>
           )}
         </div>
+
+        {/* Platform Source Filter */}
+        {availableSources.length > 1 && (
+          <div className="relative shrink-0">
+            <select
+              value={filterSource}
+              onChange={(e) => setFilterSource(e.target.value)}
+              className={`text-[11px] h-8 pl-2.5 pr-6 rounded-lg font-medium transition-all duration-150 cursor-pointer appearance-none focus:outline-none ${
+                filterSource !== 'ALL'
+                  ? 'bg-brand/10 border border-brand/35 text-brand shadow-xs'
+                  : 'bg-surface-alt border border-zinc-800 text-zinc-300 hover:text-zinc-100 hover:border-zinc-700'
+              }`}
+              title="Filter leads by platform source"
+            >
+              <option value="ALL" className="bg-surface text-zinc-200">
+                Source: All ({group.leads.length})
+              </option>
+              {availableSources.map((src) => {
+                const count = sourceCounts[src] || 0;
+                const displayName = src === 'Google Maps' ? 'Maps' : src;
+                return (
+                  <option key={src} value={src} className="bg-surface text-zinc-200">
+                    {displayName} ({count})
+                  </option>
+                );
+              })}
+            </select>
+            <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 h-3 w-3 text-zinc-500 pointer-events-none" />
+          </div>
+        )}
 
         {noWebsiteCount > 0 && (
           <button
@@ -1617,248 +2111,9 @@ export default defineConfig({
 })
 </file>
 
-<file path="src/components/LeadDetailModal.tsx">
-import { useState, useRef, useEffect } from 'react';
-import { Dialog } from '@base-ui/react';
-import { X, Phone, Mail, Globe, MapPin, Copy, Check, ExternalLink, Sparkles, MessageSquare } from 'lucide-react';
-import type { Lead } from '@/types/lead';
-import { WhatsAppPitchModal } from './WhatsAppPitchModal';
-
-interface LeadDetailModalProps {
-  lead: Lead | null;
-  isOpen: boolean;
-  onClose: () => void;
-}
-
-interface CopyFieldRowProps {
-  icon: React.ComponentType<{ className?: string }>;
-  label: string;
-  value: string | undefined | null;
-  isUrl?: boolean;
-}
-
-function FacebookIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />
-    </svg>
-  );
-}
-
-function InstagramIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
-      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
-      <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
-    </svg>
-  );
-}
-
-function LinkedInIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z" />
-      <rect x="2" y="9" width="4" height="12" />
-      <circle cx="4" cy="4" r="2" />
-    </svg>
-  );
-}
-
-function WhatsAppIcon({ className }: { className?: string }) {
-  return (
-    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
-    </svg>
-  );
-}
-
-function CopyFieldRow({ icon: Icon, label, value, isUrl }: CopyFieldRowProps) {
-  const [copied, setCopied] = useState(false);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-      }
-    };
-  }, []);
-
-  if (!value || value.trim() === '') {
-    return null;
-  }
-
-  const handleCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(value);
-      setCopied(true);
-      if (timerRef.current) {
-        clearTimeout(timerRef.current);
-      }
-      timerRef.current = setTimeout(() => {
-        setCopied(false);
-      }, 1800);
-    } catch (err) {
-      console.error('Failed to copy text: ', err);
-    }
-  };
-
-  const handleOpenUrl = (e: React.MouseEvent) => {
-    e.stopPropagation();
-    let targetUrl = value.trim();
-    if (!/^https?:\/\//i.test(targetUrl)) {
-      targetUrl = `https://${targetUrl}`;
-    }
-    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
-      chrome.tabs.create({ url: targetUrl });
-    } else {
-      window.open(targetUrl, '_blank', 'noopener,noreferrer');
-    }
-  };
-
-  return (
-    <div
-      onClick={handleCopy}
-      className="bg-surface-alt border border-border/60 rounded-xl p-3 flex items-center justify-between group cursor-pointer hover:border-brand/40 hover:bg-surface-hover transition duration-150 gap-3"
-      title="Click to copy"
-    >
-      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-        <div className="h-8 w-8 rounded-lg bg-zinc-900 border border-border/60 flex items-center justify-center shrink-0 text-zinc-400 group-hover:text-brand group-hover:border-brand/40 transition">
-          <Icon className="h-4 w-4" />
-        </div>
-        <div className="flex flex-col min-w-0 flex-1">
-          <span className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">
-            {label}
-          </span>
-          <span className="text-xs text-zinc-200 font-medium truncate" title={value}>
-            {value}
-          </span>
-        </div>
-      </div>
-
-      <div className="flex items-center gap-1.5 shrink-0">
-        {isUrl && (
-          <button
-            type="button"
-            onClick={handleOpenUrl}
-            title="Open website in new tab"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-brand hover:bg-zinc-800 transition"
-          >
-            <ExternalLink className="h-3.5 w-3.5" />
-          </button>
-        )}
-
-        {copied ? (
-          <div className="flex items-center gap-1 bg-brand/10 border border-brand/20 px-2 py-1 rounded-md text-brand">
-            <Check className="h-3 w-3 text-brand" />
-            <span className="text-[10px] font-medium text-brand">Copied!</span>
-          </div>
-        ) : (
-          <div className="flex items-center gap-1 px-1.5 py-1 text-[10px] text-zinc-500 group-hover:text-brand font-medium transition">
-            <Copy className="h-3 w-3" />
-            <span>Click to copy</span>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps) {
-  const sanitizedPhone = (lead?.whatsapp || lead?.phone || '').replace(/\D/g, '');
-  const [isPitchModalOpen, setIsPitchModalOpen] = useState(false);
-
-  if (!lead) return null;
-
-  return (
-    <>
-      <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
-        <Dialog.Portal>
-          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs animate-in fade-in" />
-          <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5 max-h-[90vh] overflow-y-auto">
-            {/* Header */}
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex flex-col gap-1 min-w-0 flex-1">
-                {lead.source && (
-                  <div className="flex items-center">
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-zinc-800/90 text-zinc-300 border border-zinc-700/60 uppercase tracking-wide">
-                      {lead.source}
-                    </span>
-                  </div>
-                )}
-                <Dialog.Title className="text-base font-semibold text-zinc-100 leading-snug break-words">
-                  {lead.name}
-                </Dialog.Title>
-                <Dialog.Description className="sr-only">
-                  Detailed inspection and contact actions for lead {lead.name}
-                </Dialog.Description>
-              </div>
-              <Dialog.Close
-                onClick={onClose}
-                className="rounded-lg p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer shrink-0 focus:outline-none"
-                aria-label="Close"
-              >
-                <X className="h-4 w-4" />
-              </Dialog.Close>
-            </div>
-
-            {/* Opportunity Banner if !lead.website */}
-            {!lead.website && (
-              <div className="bg-brand/10 border border-brand/25 text-brand rounded-xl p-3 text-xs flex items-center gap-2">
-                <Sparkles className="h-4 w-4 shrink-0 text-brand" />
-                <span>No website detected. High-conversion prospect for web development and outreach!</span>
-              </div>
-            )}
-
-            {/* Create WhatsApp Pitch Action Button */}
-            {sanitizedPhone.length >= 7 && (
-              <button
-                type="button"
-                onClick={() => setIsPitchModalOpen(true)}
-                className="w-full h-10 rounded-xl bg-surface-alt hover:bg-zinc-800 border border-emerald-500/30 text-emerald-400 hover:text-emerald-300 font-medium text-xs flex items-center justify-center gap-2 transition-all duration-150 shadow-xs cursor-pointer"
-              >
-                <MessageSquare className="h-4 w-4 text-[#25D366]" />
-                <span>Create WhatsApp Pitch</span>
-              </button>
-            )}
-
-          {/* Contact Fields */}
-          <div className="flex flex-col gap-2">
-            <CopyFieldRow icon={Phone} label="Phone" value={lead.phone} />
-            <CopyFieldRow icon={Mail} label="Email" value={lead.email} />
-            <CopyFieldRow icon={Globe} label="Website" value={lead.website} isUrl />
-            {lead.facebook && (
-              <CopyFieldRow icon={FacebookIcon} label="Facebook" value={lead.facebook} isUrl />
-            )}
-            {lead.instagram && (
-              <CopyFieldRow icon={InstagramIcon} label="Instagram" value={lead.instagram} isUrl />
-            )}
-            {lead.linkedin && (
-              <CopyFieldRow icon={LinkedInIcon} label="LinkedIn" value={lead.linkedin} isUrl />
-            )}
-            {lead.whatsapp && (
-              <CopyFieldRow icon={WhatsAppIcon} label="WhatsApp" value={lead.whatsapp} isUrl />
-            )}
-            <CopyFieldRow icon={MapPin} label="Address" value={lead.address} />
-          </div>
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
-
-    <WhatsAppPitchModal
-      lead={lead}
-      isOpen={isPitchModalOpen}
-      onClose={() => setIsPitchModalOpen(false)}
-    />
-  </>
-  );
-}
-</file>
-
 <file path="src/components/SearchControls.tsx">
 import { Search, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
-import type { Status, ExtractionLimit } from '@/types/lead';
+import type { Status, ExtractionLimit, PlatformType } from '@/types/lead';
 
 interface SearchControlsProps {
   query: string;
@@ -1867,11 +2122,22 @@ interface SearchControlsProps {
   status: Status;
   errorMsg: string;
   leadsCount: number;
-  handleStart: (limitOverride?: ExtractionLimit) => void;
+  handleStart: (limitOverride?: ExtractionLimit, platformOverride?: PlatformType) => void;
   handleStop: () => void;
   limit?: ExtractionLimit;
   setLimit?: (limit: ExtractionLimit) => void;
+  selectedPlatform?: PlatformType;
+  setSelectedPlatform?: (platform: PlatformType) => void;
 }
+
+const platformOptions: PlatformType[] = ['Google Maps', 'Facebook', 'LinkedIn', 'Instagram'];
+
+const platformLabels: Record<PlatformType, string> = {
+  'Google Maps': 'Maps',
+  'Facebook': 'Facebook',
+  'LinkedIn': 'LinkedIn',
+  'Instagram': 'Instagram',
+};
 
 export function SearchControls({
   query,
@@ -1884,11 +2150,47 @@ export function SearchControls({
   handleStop,
   limit = 50,
   setLimit,
+  selectedPlatform = 'Google Maps',
+  setSelectedPlatform,
 }: SearchControlsProps) {
   const limitOptions: ExtractionLimit[] = [25, 50, 100, 0];
 
+  const searchPlaceholder =
+    selectedPlatform === 'Facebook'
+      ? 'e.g. Pet shop Mirpur or restaurant Dhaka'
+      : selectedPlatform === 'LinkedIn'
+      ? 'e.g. Software company or IT agency'
+      : selectedPlatform === 'Instagram'
+      ? 'e.g. bakery or clothing boutique'
+      : 'e.g. English medium school Dhaka';
+
   return (
     <div className="px-5 pt-3.5 flex flex-col gap-2.5">
+      {/* Platform Selector */}
+      <div className="flex items-center justify-between text-xs">
+        <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
+          Platform
+        </span>
+        <div className="flex items-center bg-surface border border-zinc-800 rounded-lg p-0.5 text-[11px]">
+          {platformOptions.map((p) => (
+            <button
+              key={p}
+              type="button"
+              disabled={isExtracting}
+              onClick={() => setSelectedPlatform?.(p)}
+              className={`px-2 py-0.5 rounded-md font-medium transition-all duration-150 ${
+                selectedPlatform === p
+                  ? 'bg-brand text-black font-bold shadow-xs'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              } disabled:opacity-40 disabled:cursor-not-allowed`}
+              title={`Scrape ${p}`}
+            >
+              {platformLabels[p]}
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Target limit safeguard selector */}
       <div className="flex items-center justify-between text-xs">
         <span className="text-[11px] font-semibold text-zinc-400 uppercase tracking-wider">
@@ -1918,7 +2220,7 @@ export function SearchControls({
         <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-zinc-500" />
         <input
           type="text"
-          placeholder="e.g. English medium school Dhaka"
+          placeholder={searchPlaceholder}
           className="w-full h-11 rounded-xl bg-surface-alt border border-zinc-800 pl-10 pr-3.5 text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none focus:border-brand focus:ring-1 focus:ring-brand/50 disabled:opacity-40 transition-all duration-150"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -1975,7 +2277,7 @@ export function SearchControls({
 
 <file path="src/hooks/useExtraction.ts">
 import { useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import type { SearchGroup, Status, ExtractionStatusResponse, ExtractionLimit } from '@/types/lead';
+import type { SearchGroup, Status, ExtractionStatusResponse, ExtractionLimit, PlatformType } from '@/types/lead';
 import { sendMessageWithRetry } from '@/lib/messaging';
 import { parseLeadsFromCsv } from '@/lib/exporters';
 
@@ -1984,11 +2286,13 @@ export type ActiveView =
   | { name: 'GROUP_DETAIL'; groupId: string };
 
 // Detect which platform is open in the active tab
-export function detectPlatform(url: string): string {
-  if (url.includes('google.com/maps')) return 'Google Maps';
-  if (url.includes('facebook.com')) return 'Facebook';
-  if (url.includes('linkedin.com')) return 'LinkedIn';
-  return 'Unknown';
+export function detectPlatform(url: string): PlatformType {
+  const lower = (url || '').toLowerCase();
+  if (lower.includes('google.com/maps')) return 'Google Maps';
+  if (lower.includes('facebook.com')) return 'Facebook';
+  if (lower.includes('linkedin.com')) return 'LinkedIn';
+  if (lower.includes('instagram.com')) return 'Instagram';
+  return 'Google Maps';
 }
 
 export function useExtraction() {
@@ -1997,7 +2301,8 @@ export function useExtraction() {
   const [query, setQuery] = useState('');
   const [searchGroups, setSearchGroups] = useState<SearchGroup[]>([]);
   const [currentView, setCurrentView] = useState<ActiveView>({ name: 'HOME' });
-  const [platform, setPlatform] = useState('Unknown');
+  const [platform, setPlatform] = useState<PlatformType>('Google Maps');
+  const [selectedPlatform, setSelectedPlatform] = useState<PlatformType>('Google Maps');
   const [tabId, setTabId] = useState<number | null>(null);
 
   const [limit, setLimit] = useState<ExtractionLimit>(() => {
@@ -2030,7 +2335,11 @@ export function useExtraction() {
       chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
         if (chrome.runtime.lastError) return;
         const tab = tabs[0];
-        if (tab?.url) setPlatform(detectPlatform(tab.url));
+        if (tab?.url) {
+          const detected = detectPlatform(tab.url);
+          setPlatform(detected);
+          setSelectedPlatform(detected);
+        }
         if (tab?.id) setTabId(tab.id);
       });
     } catch {
@@ -2049,6 +2358,9 @@ export function useExtraction() {
         }
         if (res.activeTabId) {
           setTabId(res.activeTabId);
+        }
+        if (res.platform) {
+          setSelectedPlatform(res.platform);
         }
       }
     });
@@ -2137,10 +2449,11 @@ export function useExtraction() {
   }, []);
 
   // ── Start extraction (Auto-route to Search Detail View) ───────────────────
-  const handleStart = (limitOverride?: ExtractionLimit) => {
+  const handleStart = (limitOverride?: ExtractionLimit, platformOverride?: PlatformType) => {
     if (!query.trim()) return;
     const trimmed = query.trim();
     const effectiveLimit = limitOverride !== undefined ? limitOverride : limit;
+    const effectivePlatform = platformOverride || selectedPlatform;
     setStatus('extracting');
     setErrorMsg('');
     pendingGroupQueryRef.current = trimmed;
@@ -2156,7 +2469,13 @@ export function useExtraction() {
 
     const sendStartCmd = (targetTabId: number) => {
       sendMessageWithRetry(
-        { type: 'START_SEARCH', query: trimmed, tabId: targetTabId, limit: effectiveLimit },
+        {
+          type: 'START_SEARCH',
+          query: trimmed,
+          tabId: targetTabId,
+          limit: effectiveLimit,
+          platform: effectivePlatform,
+        },
         (res) => {
           if (!res) {
             setStatus('error');
@@ -2286,12 +2605,14 @@ export function useExtraction() {
 
   const isExtracting = status === 'extracting';
   const platformColor =
-    platform === 'Google Maps'
+    selectedPlatform === 'Google Maps'
       ? '#34a853'
-      : platform === 'Facebook'
+      : selectedPlatform === 'Facebook'
       ? '#1877f2'
-      : platform === 'LinkedIn'
+      : selectedPlatform === 'LinkedIn'
       ? '#0a66c2'
+      : selectedPlatform === 'Instagram'
+      ? '#e1306c'
       : '#6b7280';
 
   const totalLeadsCount = useMemo(
@@ -2316,8 +2637,11 @@ export function useExtraction() {
     currentView,
     openGroup,
     goBack,
-    platform,
+    platform: selectedPlatform,
+    detectedPlatform: platform,
     platformColor,
+    selectedPlatform,
+    setSelectedPlatform,
     tabId,
     isExtracting,
     totalLeadsCount,
@@ -3028,6 +3352,245 @@ console.log('DOM simulation test passed successfully!');
 }
 </file>
 
+<file path="src/components/LeadDetailModal.tsx">
+import { useState, useRef, useEffect } from 'react';
+import { Dialog } from '@base-ui/react';
+import { X, Phone, Mail, Globe, MapPin, Copy, Check, ExternalLink, Sparkles, MessageSquare } from 'lucide-react';
+import type { Lead } from '@/types/lead';
+import { WhatsAppPitchModal } from './WhatsAppPitchModal';
+
+interface LeadDetailModalProps {
+  lead: Lead | null;
+  isOpen: boolean;
+  onClose: () => void;
+}
+
+interface CopyFieldRowProps {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  value: string | undefined | null;
+  isUrl?: boolean;
+}
+
+function FacebookIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M18 2h-3a5 5 0 0 0-5 5v3H7v4h3v8h4v-8h3l1-4h-4V7a1 1 0 0 1 1-1h3z" />
+    </svg>
+  );
+}
+
+function InstagramIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="2" y="2" width="20" height="20" rx="5" ry="5" />
+      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+      <line x1="17.5" y1="6.5" x2="17.51" y2="6.5" />
+    </svg>
+  );
+}
+
+function LinkedInIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M16 8a6 6 0 0 1 6 6v7h-4v-7a2 2 0 0 0-2-2 2 2 0 0 0-2 2v7h-4v-7a6 6 0 0 1 6-6z" />
+      <rect x="2" y="9" width="4" height="12" />
+      <circle cx="4" cy="4" r="2" />
+    </svg>
+  );
+}
+
+function WhatsAppIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+      <path d="M21 11.5a8.38 8.38 0 0 1-.9 3.8 8.5 8.5 0 0 1-7.6 4.7 8.38 8.38 0 0 1-3.8-.9L3 21l1.9-5.7a8.38 8.38 0 0 1-.9-3.8 8.5 8.5 0 0 1 4.7-7.6 8.38 8.38 0 0 1 3.8-.9h.5a8.48 8.48 0 0 1 8 8v.5z" />
+    </svg>
+  );
+}
+
+function CopyFieldRow({ icon: Icon, label, value, isUrl }: CopyFieldRowProps) {
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+      }
+    };
+  }, []);
+
+  if (!value || value.trim() === '') {
+    return null;
+  }
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(value);
+      setCopied(true);
+      if (timerRef.current) {
+        clearTimeout(timerRef.current);
+      }
+      timerRef.current = setTimeout(() => {
+        setCopied(false);
+      }, 1800);
+    } catch (err) {
+      console.error('Failed to copy text: ', err);
+    }
+  };
+
+  const handleOpenUrl = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    let targetUrl = value.trim();
+    if (!/^https?:\/\//i.test(targetUrl)) {
+      targetUrl = `https://${targetUrl}`;
+    }
+    if (typeof chrome !== 'undefined' && chrome.tabs?.create) {
+      chrome.tabs.create({ url: targetUrl });
+    } else {
+      window.open(targetUrl, '_blank', 'noopener,noreferrer');
+    }
+  };
+
+  return (
+    <div
+      onClick={handleCopy}
+      className="bg-surface-alt border border-border/60 rounded-xl p-3 flex items-center justify-between group cursor-pointer hover:border-brand/40 hover:bg-surface-hover transition duration-150 gap-3"
+      title="Click to copy"
+    >
+      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <div className="h-8 w-8 rounded-lg bg-zinc-900 border border-border/60 flex items-center justify-center shrink-0 text-zinc-400 group-hover:text-brand group-hover:border-brand/40 transition">
+          <Icon className="h-4 w-4" />
+        </div>
+        <div className="flex flex-col min-w-0 flex-1">
+          <span className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">
+            {label}
+          </span>
+          <span className="text-xs text-zinc-200 font-medium truncate" title={value}>
+            {value}
+          </span>
+        </div>
+      </div>
+
+      <div className="flex items-center gap-1.5 shrink-0">
+        {isUrl && (
+          <button
+            type="button"
+            onClick={handleOpenUrl}
+            title="Open website in new tab"
+            className="p-1.5 rounded-lg text-zinc-400 hover:text-brand hover:bg-zinc-800 transition"
+          >
+            <ExternalLink className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        {copied ? (
+          <div className="flex items-center gap-1 bg-brand/10 border border-brand/20 px-2 py-1 rounded-md text-brand">
+            <Check className="h-3 w-3 text-brand" />
+            <span className="text-[10px] font-medium text-brand">Copied!</span>
+          </div>
+        ) : (
+          <div className="flex items-center gap-1 px-1.5 py-1 text-[10px] text-zinc-500 group-hover:text-brand font-medium transition">
+            <Copy className="h-3 w-3" />
+            <span>Click to copy</span>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps) {
+  const sanitizedPhone = (lead?.whatsapp || lead?.phone || '').replace(/\D/g, '');
+  const [isPitchModalOpen, setIsPitchModalOpen] = useState(false);
+
+  if (!lead) return null;
+
+  return (
+    <>
+      <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
+        <Dialog.Portal>
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs animate-in fade-in" />
+          <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5 max-h-[90vh] overflow-y-auto">
+            {/* Header */}
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex flex-col gap-1 min-w-0 flex-1">
+                {lead.source && (
+                  <div className="flex items-center">
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-zinc-800/90 text-zinc-300 border border-zinc-700/60 uppercase tracking-wide">
+                      {lead.source}
+                    </span>
+                  </div>
+                )}
+                <Dialog.Title className="text-base font-semibold text-zinc-100 leading-snug break-words">
+                  {lead.name}
+                </Dialog.Title>
+                <Dialog.Description className="sr-only">
+                  Detailed inspection and contact actions for lead {lead.name}
+                </Dialog.Description>
+              </div>
+              <Dialog.Close
+                onClick={onClose}
+                className="rounded-lg p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer shrink-0 focus:outline-none"
+                aria-label="Close"
+              >
+                <X className="h-4 w-4" />
+              </Dialog.Close>
+            </div>
+
+            {/* Opportunity Banner if !lead.website */}
+            {!lead.website && (
+              <div className="bg-brand/10 border border-brand/25 text-brand rounded-xl p-3 text-xs flex items-center gap-2">
+                <Sparkles className="h-4 w-4 shrink-0 text-brand" />
+                <span>No website detected. High-conversion prospect for web development and outreach!</span>
+              </div>
+            )}
+
+            {/* Create WhatsApp Pitch Action Button */}
+            {sanitizedPhone.length >= 7 && (
+              <button
+                type="button"
+                onClick={() => setIsPitchModalOpen(true)}
+                className="w-full h-10 rounded-xl bg-surface-alt hover:bg-zinc-800 border border-emerald-500/30 text-emerald-400 hover:text-emerald-300 font-medium text-xs flex items-center justify-center gap-2 transition-all duration-150 shadow-xs cursor-pointer"
+              >
+                <MessageSquare className="h-4 w-4 text-[#25D366]" />
+                <span>Create WhatsApp Pitch</span>
+              </button>
+            )}
+
+          {/* Contact Fields */}
+          <div className="flex flex-col gap-2">
+            <CopyFieldRow icon={Phone} label="Phone" value={lead.phone} />
+            <CopyFieldRow icon={Mail} label="Email" value={lead.email} />
+            <CopyFieldRow icon={Globe} label="Website" value={lead.website} isUrl />
+            {lead.facebook && (
+              <CopyFieldRow icon={FacebookIcon} label="Facebook" value={lead.facebook} isUrl />
+            )}
+            {lead.instagram && (
+              <CopyFieldRow icon={InstagramIcon} label="Instagram" value={lead.instagram} isUrl />
+            )}
+            {lead.linkedin && (
+              <CopyFieldRow icon={LinkedInIcon} label="LinkedIn" value={lead.linkedin} isUrl />
+            )}
+            {lead.whatsapp && (
+              <CopyFieldRow icon={WhatsAppIcon} label="WhatsApp" value={lead.whatsapp} isUrl />
+            )}
+            <CopyFieldRow icon={MapPin} label="Address" value={lead.address} />
+          </div>
+        </Dialog.Popup>
+      </Dialog.Portal>
+    </Dialog.Root>
+
+    <WhatsAppPitchModal
+      lead={lead}
+      isOpen={isPitchModalOpen}
+      onClose={() => setIsPitchModalOpen(false)}
+    />
+  </>
+  );
+}
+</file>
+
 <file path="src/types/lead.ts">
 export interface Lead {
   id: string; // Unique identifier: crypto.randomUUID() or fallback timestamp string
@@ -3067,12 +3630,15 @@ export function generateLeadId(): string {
 
 export type ExtractionLimit = 25 | 50 | 100 | 0; // 0 = Unlimited
 
+export type PlatformType = 'Google Maps' | 'Facebook' | 'LinkedIn' | 'Instagram';
+
 export interface ExtractionStatus {
   isExtracting: boolean;
   activeQuery: string;
   activeTabId: number | null;
   limit?: ExtractionLimit;
   collectedInSession?: number;
+  platform?: PlatformType;
 }
 
 export type ExtractionStatusResponse = ExtractionStatus;
@@ -3083,6 +3649,7 @@ export const DEFAULT_EXTRACTION_STATUS: ExtractionStatus = {
   activeTabId: null,
   limit: 0,
   collectedInSession: 0,
+  platform: 'Google Maps',
 };
 
 export type Status = 'idle' | 'extracting' | 'done' | 'error';
@@ -3134,7 +3701,7 @@ import {
 } from './storage';
 import { navigateTabAndScrape, sendStartScrapingWithRetry } from './navigation';
 
-export type { Lead, SearchGroup, KnownLeads, ExtractionStatus, ExtractionLimit } from '@/types/lead';
+export type { Lead, SearchGroup, KnownLeads, ExtractionStatus, ExtractionLimit, PlatformType } from '@/types/lead';
 
 // ── Tab Lifecycle Cleanups ───────────────────────────────────────────────────
 chrome.tabs.onRemoved.addListener(async (tabId) => {
@@ -3155,8 +3722,26 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
   // ── START_SEARCH: navigate tab if needed then trigger scraper ──────────────
   if (req.type === 'START_SEARCH') {
-    const { query, tabId, limit } = req;
-    const targetUrl = `https://www.google.com/maps/search/${encodeURIComponent(query)}/`;
+    const { query, tabId, limit, platform = 'Google Maps' } = req;
+    
+    let targetUrl = '';
+    const cleanQ = encodeURIComponent((query || '').trim());
+
+    switch (platform) {
+      case 'Facebook':
+        targetUrl = `https://www.facebook.com/search/pages/?q=${cleanQ}`;
+        break;
+      case 'LinkedIn':
+        targetUrl = `https://www.linkedin.com/search/results/companies/?keywords=${cleanQ}`;
+        break;
+      case 'Instagram':
+        targetUrl = `https://www.instagram.com/explore/tags/${cleanQ.replace(/%20|\+/g, '')}/`;
+        break;
+      case 'Google Maps':
+      default:
+        targetUrl = `https://www.google.com/maps/search/${cleanQ}/`;
+        break;
+    }
 
     const handleNavigation = async (validTabId: number) => {
       await setExtractionStatus({
@@ -3164,6 +3749,7 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
         activeQuery: query || '',
         activeTabId: validTabId,
         limit: limit ?? 0,
+        platform,
       });
 
       const knownLeads = await getKnownLeadsForQuery(query || '');
@@ -3175,14 +3761,10 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
           return;
         }
 
-        if (tab.url && tab.url.includes('google.com/maps/search/')) {
-          if (tab.url !== targetUrl) {
-            navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit);
-          } else {
-            sendStartScrapingWithRetry(validTabId, query, knownLeads, limit);
-          }
+        if (tab.url && tab.url === targetUrl) {
+          sendStartScrapingWithRetry(validTabId, query, knownLeads, limit, platform);
         } else {
-          navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit);
+          navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit, platform);
         }
       });
     };
@@ -3474,10 +4056,17 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
   const cleanCandWa = extractPhoneDigits(candidate.whatsapp || '') || normalizeUrl(candidate.whatsapp || '');
 
   return existingLeads.findIndex((l) => {
-    // a) Phone match: digits length >= 7 and identical
+    // a) Phone match: digits length >= 7 and identical (or matching 10-digit national number)
     const exDigits = extractPhoneDigits(l.phone || '');
-    if (candDigits.length >= 7 && exDigits.length >= 7 && candDigits === exDigits) {
-      return true;
+    if (candDigits.length >= 7 && exDigits.length >= 7) {
+      if (candDigits === exDigits) return true;
+      if (
+        candDigits.length >= 10 &&
+        exDigits.length >= 10 &&
+        candDigits.slice(-10) === exDigits.slice(-10)
+      ) {
+        return true;
+      }
     }
 
     // b) Facebook match: both have non-empty Facebook URLs (length > 12) and are identical
@@ -4365,6 +4954,12 @@ import {
 } from '../src/background/storage.ts';
 import { getScrollContainer, extractFromDetailPanel } from '../src/content/mapsScraper.ts';
 import {
+  cleanFacebookPageUrl,
+  unwrapFacebookOutboundUrl,
+  extractFromFacebookCard,
+} from '../src/content/facebookScraper.ts';
+import { detectPlatform } from '../src/hooks/useExtraction.ts';
+import {
   generateCsv,
   generateXml,
   parseLeadsFromCsv,
@@ -4796,6 +5391,186 @@ assert.strictEqual(msLead.linkedin, 'https://www.linkedin.com/company/multisocia
 assert.strictEqual(msLead.whatsapp, 'https://wa.me/8801700000000');
 assert.ok(msLead.id, 'Multi-social lead must have an ID');
 
+// 12. Multi-Platform URL Generation & Platform Detection
+console.log('Testing platform URL generation & detectPlatform...');
+function buildPlatformSearchUrl(platform, query) {
+  const cleanQ = encodeURIComponent(query.trim());
+  switch (platform) {
+    case 'Facebook':
+      return `https://www.facebook.com/search/pages/?q=${cleanQ}`;
+    case 'LinkedIn':
+      return `https://www.linkedin.com/search/results/companies/?keywords=${cleanQ}`;
+    case 'Instagram':
+      return `https://www.instagram.com/explore/tags/${cleanQ.replace(/%20|\+/g, '')}/`;
+    case 'Google Maps':
+    default:
+      return `https://www.google.com/maps/search/${cleanQ}/`;
+  }
+}
+
+assert.strictEqual(
+  buildPlatformSearchUrl('Google Maps', 'pet shop mirpur'),
+  'https://www.google.com/maps/search/pet%20shop%20mirpur/'
+);
+assert.strictEqual(
+  buildPlatformSearchUrl('Facebook', 'pet shop mirpur'),
+  'https://www.facebook.com/search/pages/?q=pet%20shop%20mirpur'
+);
+assert.strictEqual(
+  buildPlatformSearchUrl('LinkedIn', 'software dhaka'),
+  'https://www.linkedin.com/search/results/companies/?keywords=software%20dhaka'
+);
+assert.strictEqual(
+  buildPlatformSearchUrl('Instagram', 'dhaka bakery'),
+  'https://www.instagram.com/explore/tags/dhakabakery/'
+);
+
+// detectPlatform testing
+assert.strictEqual(detectPlatform('https://www.google.com/maps/search/pet+shop'), 'Google Maps');
+assert.strictEqual(detectPlatform('https://www.facebook.com/search/pages/?q=test'), 'Facebook');
+assert.strictEqual(detectPlatform('https://www.linkedin.com/search/results/companies/'), 'LinkedIn');
+assert.strictEqual(detectPlatform('https://www.instagram.com/explore/tags/food/'), 'Instagram');
+assert.strictEqual(detectPlatform('https://example.com'), 'Google Maps');
+
+// 13. Facebook Page Scraper: cleanFacebookPageUrl & unwrapFacebookOutboundUrl
+console.log('Testing Facebook URL cleaners...');
+assert.strictEqual(
+  cleanFacebookPageUrl('https://www.facebook.com/PetBanglaOfficial/?ref=search&__tn__=%2Cd'),
+  'https://www.facebook.com/PetBanglaOfficial'
+);
+assert.strictEqual(
+  cleanFacebookPageUrl('/pages/category/Pet-Bangla-12345/'),
+  'https://www.facebook.com/pages/category/Pet-Bangla-12345'
+);
+assert.strictEqual(
+  cleanFacebookPageUrl('https://www.facebook.com/profile.php?id=100088991234&sk=about'),
+  'https://www.facebook.com/profile.php?id=100088991234'
+);
+assert.strictEqual(
+  unwrapFacebookOutboundUrl('https://l.facebook.com/l.php?u=https%3A%2F%2Fpetbangla.com%2Fshop&h=AT123'),
+  'https://petbangla.com/shop'
+);
+
+// 14. extractFromFacebookCard Mock Testing
+console.log('Testing extractFromFacebookCard...');
+const mockFbCardWithoutWeb = {
+  textContent: 'Pet Bangla Mirpur\nPet store · Mirpur 10, Dhaka · 01784000999\n15K followers',
+  querySelector: (sel) => {
+    if (sel.includes('heading') || sel === 'h2, h3, [role="heading"]') {
+      return { textContent: 'Pet Bangla Mirpur' };
+    }
+    return null;
+  },
+  querySelectorAll: (sel) => {
+    if (sel === 'a[href]') {
+      return [
+        {
+          href: 'https://www.facebook.com/petbanglamirpur',
+          getAttribute: (attr) => (attr === 'href' ? 'https://www.facebook.com/petbanglamirpur' : null),
+          querySelector: () => null,
+        },
+      ];
+    }
+    if (sel.includes('span[dir="auto"]')) {
+      return [
+        { textContent: 'Pet store · Mirpur 10, Dhaka · 01784000999' },
+      ];
+    }
+    return [];
+  },
+};
+
+const extractedFbLead1 = extractFromFacebookCard(mockFbCardWithoutWeb);
+assert.ok(extractedFbLead1, 'Should extract FB lead');
+assert.strictEqual(extractedFbLead1.name, 'Pet Bangla Mirpur');
+assert.strictEqual(extractedFbLead1.source, 'Facebook');
+assert.strictEqual(extractedFbLead1.phone, '01784000999');
+assert.strictEqual(extractedFbLead1.facebook, 'https://www.facebook.com/petbanglamirpur');
+assert.strictEqual(extractedFbLead1.website, '', 'Should preserve website as empty when none present');
+assert.strictEqual(extractedFbLead1.address, 'Mirpur 10, Dhaka');
+
+// FB Card with external website
+const mockFbCardWithWeb = {
+  textContent: 'Pet Bangla Official\nPet service · 01711223344 · info@petbangla.com',
+  querySelector: (sel) => {
+    if (sel.includes('heading') || sel === 'h2, h3, [role="heading"]') {
+      return { textContent: 'Pet Bangla Official' };
+    }
+    return null;
+  },
+  querySelectorAll: (sel) => {
+    if (sel === 'a[href]') {
+      return [
+        {
+          href: 'https://www.facebook.com/petbanglaofficial',
+          getAttribute: (attr) => (attr === 'href' ? 'https://www.facebook.com/petbanglaofficial' : null),
+          querySelector: () => null,
+        },
+        {
+          href: 'https://l.facebook.com/l.php?u=https%3A%2F%2Fpetbangla.com',
+          getAttribute: (attr) => (attr === 'href' ? 'https://l.facebook.com/l.php?u=https%3A%2F%2Fpetbangla.com' : null),
+          querySelector: () => null,
+        },
+      ];
+    }
+    return [];
+  },
+};
+const extractedFbLead2 = extractFromFacebookCard(mockFbCardWithWeb);
+assert.ok(extractedFbLead2);
+assert.strictEqual(extractedFbLead2.website, 'https://petbangla.com');
+assert.strictEqual(extractedFbLead2.email, 'info@petbangla.com');
+assert.strictEqual(extractedFbLead2.phone, '01711223344');
+
+// 15. Source Filtering in Lead List
+console.log('Testing Source filtering logic...');
+const mixedLeads = [
+  { id: '1', name: 'Shop 1', source: 'Google Maps', phone: '01711111111', website: 'https://s1.com' },
+  { id: '2', name: 'Shop 2', source: 'Google Maps', phone: '01722222222', website: '' },
+  { id: '3', name: 'Shop 3', source: 'Facebook', phone: '01733333333', website: '' },
+  { id: '4', name: 'Shop 4', source: 'Facebook', phone: '01744444444', website: 'https://s4.com' },
+  { id: '5', name: 'Shop 5', source: 'LinkedIn', phone: '01755555555', website: 'https://s5.com' },
+];
+
+function applyFilters(leads, { filterSource = 'ALL', filterNoWebsiteOnly = false, filterText = '' } = {}) {
+  const term = filterText.toLowerCase().trim();
+  return leads.filter((lead) => {
+    if (filterSource !== 'ALL' && lead.source !== filterSource) return false;
+    if (filterNoWebsiteOnly && lead.website) return false;
+    if (!term) return true;
+    return (
+      (lead.name || '').toLowerCase().includes(term) ||
+      (lead.phone || '').toLowerCase().includes(term)
+    );
+  });
+}
+
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'ALL' }).length, 5);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'Facebook' }).length, 2);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'Google Maps' }).length, 2);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'LinkedIn' }).length, 1);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'Facebook', filterNoWebsiteOnly: true }).length, 1);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'Google Maps', filterNoWebsiteOnly: true }).length, 1);
+
+// 16. Deduplication Across Mixed Sources in the Same Search Group
+console.log('Testing deduplication across mixed sources...');
+const existingLeads = [
+  { id: 'lead-m1', name: 'Pet Bangla', source: 'Google Maps', phone: '01784000999', email: '', website: 'http://petbangla.com' },
+];
+
+// Lead from Facebook with matching phone digits
+const duplicateIncomingLead = {
+  id: 'lead-fb1',
+  name: 'Pet Bangla Official Facebook',
+  source: 'Facebook',
+  phone: '+880 1784-000999',
+  email: 'contact@petbangla.com',
+  website: '',
+};
+
+const dupIdx = findDuplicateIndex(duplicateIncomingLead, existingLeads);
+assert.strictEqual(dupIdx, 0, 'findDuplicateIndex must identify matching phone digits across Google Maps and Facebook');
+
 console.log('All tests passed successfully!');
 </file>
 
@@ -4906,8 +5681,9 @@ console.log('All tests passed successfully!');
 </file>
 
 <file path="src/content/index.ts">
-import type { KnownLeads, ExtractionLimit } from '@/types/lead';
+import type { KnownLeads, ExtractionLimit, PlatformType } from '@/types/lead';
 import { scrapeGoogleMaps } from './mapsScraper';
+import { scrapeFacebookPages } from './facebookScraper';
 import { scrapeGenericPage } from './genericScraper';
 
 try {
@@ -4915,11 +5691,20 @@ try {
   console.log('[LeadScraper] Content script loaded on:', window.location.href);
 
   // ── Main orchestrator ──────────────────────────────────────────────────────
-  async function startScrapeProcess(knownLeads?: KnownLeads, limit?: ExtractionLimit) {
-    const isMaps =
-      window.location.hostname.includes('google.com') &&
-      window.location.pathname.includes('/maps');
-    if (isMaps) {
+  async function startScrapeProcess(
+    knownLeads?: KnownLeads,
+    limit?: ExtractionLimit,
+    platform?: PlatformType
+  ) {
+    const host = window.location.hostname.toLowerCase();
+    const path = window.location.pathname.toLowerCase();
+
+    if (platform === 'Facebook' || host.includes('facebook.com')) {
+      await scrapeFacebookPages(() => isExtracting, knownLeads, limit || 0);
+    } else if (
+      platform === 'Google Maps' ||
+      (host.includes('google.com') && path.includes('/maps'))
+    ) {
       await scrapeGoogleMaps(() => isExtracting, knownLeads, limit || 0);
     } else {
       await scrapeGenericPage();
@@ -4939,7 +5724,7 @@ try {
           return true;
         }
         isExtracting = true;
-        startScrapeProcess(req.knownLeads, req.limit)
+        startScrapeProcess(req.knownLeads, req.limit, req.platform)
           .catch((err) => {
             console.error('[LeadScraper] Error:', err);
             chrome.runtime.sendMessage(
@@ -5511,6 +6296,8 @@ function App() {
     goBack,
     platform,
     platformColor,
+    selectedPlatform,
+    setSelectedPlatform,
     isExtracting,
     totalLeadsCount,
     activeGroupLeadsCount,
@@ -5560,6 +6347,8 @@ function App() {
             handleStop={handleStop}
             limit={limit}
             setLimit={setLimit}
+            selectedPlatform={selectedPlatform}
+            setSelectedPlatform={setSelectedPlatform}
           />
 
           {/* Search History Directory Section */}

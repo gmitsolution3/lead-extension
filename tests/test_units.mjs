@@ -76,6 +76,12 @@ import {
 } from '../src/background/storage.ts';
 import { getScrollContainer, extractFromDetailPanel } from '../src/content/mapsScraper.ts';
 import {
+  cleanFacebookPageUrl,
+  unwrapFacebookOutboundUrl,
+  extractFromFacebookCard,
+} from '../src/content/facebookScraper.ts';
+import { detectPlatform } from '../src/hooks/useExtraction.ts';
+import {
   generateCsv,
   generateXml,
   parseLeadsFromCsv,
@@ -506,5 +512,185 @@ assert.strictEqual(msLead.instagram, 'https://www.instagram.com/multisocial');
 assert.strictEqual(msLead.linkedin, 'https://www.linkedin.com/company/multisocial');
 assert.strictEqual(msLead.whatsapp, 'https://wa.me/8801700000000');
 assert.ok(msLead.id, 'Multi-social lead must have an ID');
+
+// 12. Multi-Platform URL Generation & Platform Detection
+console.log('Testing platform URL generation & detectPlatform...');
+function buildPlatformSearchUrl(platform, query) {
+  const cleanQ = encodeURIComponent(query.trim());
+  switch (platform) {
+    case 'Facebook':
+      return `https://www.facebook.com/search/pages/?q=${cleanQ}`;
+    case 'LinkedIn':
+      return `https://www.linkedin.com/search/results/companies/?keywords=${cleanQ}`;
+    case 'Instagram':
+      return `https://www.instagram.com/explore/tags/${cleanQ.replace(/%20|\+/g, '')}/`;
+    case 'Google Maps':
+    default:
+      return `https://www.google.com/maps/search/${cleanQ}/`;
+  }
+}
+
+assert.strictEqual(
+  buildPlatformSearchUrl('Google Maps', 'pet shop mirpur'),
+  'https://www.google.com/maps/search/pet%20shop%20mirpur/'
+);
+assert.strictEqual(
+  buildPlatformSearchUrl('Facebook', 'pet shop mirpur'),
+  'https://www.facebook.com/search/pages/?q=pet%20shop%20mirpur'
+);
+assert.strictEqual(
+  buildPlatformSearchUrl('LinkedIn', 'software dhaka'),
+  'https://www.linkedin.com/search/results/companies/?keywords=software%20dhaka'
+);
+assert.strictEqual(
+  buildPlatformSearchUrl('Instagram', 'dhaka bakery'),
+  'https://www.instagram.com/explore/tags/dhakabakery/'
+);
+
+// detectPlatform testing
+assert.strictEqual(detectPlatform('https://www.google.com/maps/search/pet+shop'), 'Google Maps');
+assert.strictEqual(detectPlatform('https://www.facebook.com/search/pages/?q=test'), 'Facebook');
+assert.strictEqual(detectPlatform('https://www.linkedin.com/search/results/companies/'), 'LinkedIn');
+assert.strictEqual(detectPlatform('https://www.instagram.com/explore/tags/food/'), 'Instagram');
+assert.strictEqual(detectPlatform('https://example.com'), 'Google Maps');
+
+// 13. Facebook Page Scraper: cleanFacebookPageUrl & unwrapFacebookOutboundUrl
+console.log('Testing Facebook URL cleaners...');
+assert.strictEqual(
+  cleanFacebookPageUrl('https://www.facebook.com/PetBanglaOfficial/?ref=search&__tn__=%2Cd'),
+  'https://www.facebook.com/PetBanglaOfficial'
+);
+assert.strictEqual(
+  cleanFacebookPageUrl('/pages/category/Pet-Bangla-12345/'),
+  'https://www.facebook.com/pages/category/Pet-Bangla-12345'
+);
+assert.strictEqual(
+  cleanFacebookPageUrl('https://www.facebook.com/profile.php?id=100088991234&sk=about'),
+  'https://www.facebook.com/profile.php?id=100088991234'
+);
+assert.strictEqual(
+  unwrapFacebookOutboundUrl('https://l.facebook.com/l.php?u=https%3A%2F%2Fpetbangla.com%2Fshop&h=AT123'),
+  'https://petbangla.com/shop'
+);
+
+// 14. extractFromFacebookCard Mock Testing
+console.log('Testing extractFromFacebookCard...');
+const mockFbCardWithoutWeb = {
+  textContent: 'Pet Bangla Mirpur\nPet store · Mirpur 10, Dhaka · 01784000999\n15K followers',
+  querySelector: (sel) => {
+    if (sel.includes('heading') || sel === 'h2, h3, [role="heading"]') {
+      return { textContent: 'Pet Bangla Mirpur' };
+    }
+    return null;
+  },
+  querySelectorAll: (sel) => {
+    if (sel === 'a[href]') {
+      return [
+        {
+          href: 'https://www.facebook.com/petbanglamirpur',
+          getAttribute: (attr) => (attr === 'href' ? 'https://www.facebook.com/petbanglamirpur' : null),
+          querySelector: () => null,
+        },
+      ];
+    }
+    if (sel.includes('span[dir="auto"]')) {
+      return [
+        { textContent: 'Pet store · Mirpur 10, Dhaka · 01784000999' },
+      ];
+    }
+    return [];
+  },
+};
+
+const extractedFbLead1 = extractFromFacebookCard(mockFbCardWithoutWeb);
+assert.ok(extractedFbLead1, 'Should extract FB lead');
+assert.strictEqual(extractedFbLead1.name, 'Pet Bangla Mirpur');
+assert.strictEqual(extractedFbLead1.source, 'Facebook');
+assert.strictEqual(extractedFbLead1.phone, '01784000999');
+assert.strictEqual(extractedFbLead1.facebook, 'https://www.facebook.com/petbanglamirpur');
+assert.strictEqual(extractedFbLead1.website, '', 'Should preserve website as empty when none present');
+assert.strictEqual(extractedFbLead1.address, 'Mirpur 10, Dhaka');
+
+// FB Card with external website
+const mockFbCardWithWeb = {
+  textContent: 'Pet Bangla Official\nPet service · 01711223344 · info@petbangla.com',
+  querySelector: (sel) => {
+    if (sel.includes('heading') || sel === 'h2, h3, [role="heading"]') {
+      return { textContent: 'Pet Bangla Official' };
+    }
+    return null;
+  },
+  querySelectorAll: (sel) => {
+    if (sel === 'a[href]') {
+      return [
+        {
+          href: 'https://www.facebook.com/petbanglaofficial',
+          getAttribute: (attr) => (attr === 'href' ? 'https://www.facebook.com/petbanglaofficial' : null),
+          querySelector: () => null,
+        },
+        {
+          href: 'https://l.facebook.com/l.php?u=https%3A%2F%2Fpetbangla.com',
+          getAttribute: (attr) => (attr === 'href' ? 'https://l.facebook.com/l.php?u=https%3A%2F%2Fpetbangla.com' : null),
+          querySelector: () => null,
+        },
+      ];
+    }
+    return [];
+  },
+};
+const extractedFbLead2 = extractFromFacebookCard(mockFbCardWithWeb);
+assert.ok(extractedFbLead2);
+assert.strictEqual(extractedFbLead2.website, 'https://petbangla.com');
+assert.strictEqual(extractedFbLead2.email, 'info@petbangla.com');
+assert.strictEqual(extractedFbLead2.phone, '01711223344');
+
+// 15. Source Filtering in Lead List
+console.log('Testing Source filtering logic...');
+const mixedLeads = [
+  { id: '1', name: 'Shop 1', source: 'Google Maps', phone: '01711111111', website: 'https://s1.com' },
+  { id: '2', name: 'Shop 2', source: 'Google Maps', phone: '01722222222', website: '' },
+  { id: '3', name: 'Shop 3', source: 'Facebook', phone: '01733333333', website: '' },
+  { id: '4', name: 'Shop 4', source: 'Facebook', phone: '01744444444', website: 'https://s4.com' },
+  { id: '5', name: 'Shop 5', source: 'LinkedIn', phone: '01755555555', website: 'https://s5.com' },
+];
+
+function applyFilters(leads, { filterSource = 'ALL', filterNoWebsiteOnly = false, filterText = '' } = {}) {
+  const term = filterText.toLowerCase().trim();
+  return leads.filter((lead) => {
+    if (filterSource !== 'ALL' && lead.source !== filterSource) return false;
+    if (filterNoWebsiteOnly && lead.website) return false;
+    if (!term) return true;
+    return (
+      (lead.name || '').toLowerCase().includes(term) ||
+      (lead.phone || '').toLowerCase().includes(term)
+    );
+  });
+}
+
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'ALL' }).length, 5);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'Facebook' }).length, 2);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'Google Maps' }).length, 2);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'LinkedIn' }).length, 1);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'Facebook', filterNoWebsiteOnly: true }).length, 1);
+assert.strictEqual(applyFilters(mixedLeads, { filterSource: 'Google Maps', filterNoWebsiteOnly: true }).length, 1);
+
+// 16. Deduplication Across Mixed Sources in the Same Search Group
+console.log('Testing deduplication across mixed sources...');
+const existingLeads = [
+  { id: 'lead-m1', name: 'Pet Bangla', source: 'Google Maps', phone: '01784000999', email: '', website: 'http://petbangla.com' },
+];
+
+// Lead from Facebook with matching phone digits
+const duplicateIncomingLead = {
+  id: 'lead-fb1',
+  name: 'Pet Bangla Official Facebook',
+  source: 'Facebook',
+  phone: '+880 1784-000999',
+  email: 'contact@petbangla.com',
+  website: '',
+};
+
+const dupIdx = findDuplicateIndex(duplicateIncomingLead, existingLeads);
+assert.strictEqual(dupIdx, 0, 'findDuplicateIndex must identify matching phone digits across Google Maps and Facebook');
 
 console.log('All tests passed successfully!');

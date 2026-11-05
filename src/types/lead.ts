@@ -36,12 +36,15 @@ export function generateLeadId(): string {
 
 export type ExtractionLimit = 25 | 50 | 100 | 0; // 0 = Unlimited
 
+export type PlatformType = 'Google Maps' | 'Facebook' | 'LinkedIn' | 'Instagram';
+
 export interface ExtractionStatus {
   isExtracting: boolean;
   activeQuery: string;
   activeTabId: number | null;
   limit?: ExtractionLimit;
   collectedInSession?: number;
+  platform?: PlatformType;
 }
 
 export type ExtractionStatusResponse = ExtractionStatus;
@@ -52,6 +55,7 @@ export const DEFAULT_EXTRACTION_STATUS: ExtractionStatus = {
   activeTabId: null,
   limit: 0,
   collectedInSession: 0,
+  platform: 'Google Maps',
 };
 
 export type Status = 'idle' | 'extracting' | 'done' | 'error';

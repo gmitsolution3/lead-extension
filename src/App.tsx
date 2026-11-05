@@ -35,6 +35,8 @@ function App() {
     goBack,
     platform,
     platformColor,
+    selectedPlatform,
+    setSelectedPlatform,
     isExtracting,
     totalLeadsCount,
     activeGroupLeadsCount,
@@ -84,6 +86,8 @@ function App() {
             handleStop={handleStop}
             limit={limit}
             setLimit={setLimit}
+            selectedPlatform={selectedPlatform}
+            setSelectedPlatform={setSelectedPlatform}
           />
 
           {/* Search History Directory Section */}
