@@ -2,6 +2,7 @@ import type { KnownLeads, ExtractionLimit, PlatformType } from '@/types/lead';
 import { scrapeGoogleMaps } from './mapsScraper';
 import { scrapeFacebookPages } from './facebookScraper';
 import { scrapeGenericPage } from './genericScraper';
+import { scrapeFbDetailPage } from './facebookDetail';
 
 try {
   let isExtracting = false;
@@ -33,6 +34,14 @@ try {
     try {
       if (req.action === 'PING') {
         sendResponse({ alive: true, url: window.location.href });
+        return true;
+      }
+      if (req.action === 'SCRAPE_FB_DETAIL') {
+        scrapeFbDetailPage()
+          .then((res) => sendResponse(res))
+          .catch((err) =>
+            sendResponse({ ok: false, reason: String(err?.message || err) })
+          );
         return true;
       }
       if (req.action === 'START_SCRAPING') {

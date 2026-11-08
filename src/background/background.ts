@@ -13,6 +13,7 @@ import {
   importLeads,
 } from './storage';
 import { navigateTabAndScrape, sendStartScrapingWithRetry } from './navigation';
+import { openAndScrapeFacebookPage, closeActiveDetailTab } from './facebookDetailTab';
 
 export type { Lead, SearchGroup, KnownLeads, ExtractionStatus, ExtractionLimit, PlatformType } from '@/types/lead';
 
@@ -21,6 +22,7 @@ chrome.tabs.onRemoved.addListener(async (tabId) => {
   const status = await getExtractionStatus();
   if (status.isExtracting && status.activeTabId === tabId) {
     await setExtractionStatus({ isExtracting: false, activeTabId: null });
+    await closeActiveDetailTab();
   }
 });
 
@@ -97,6 +99,7 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
   // ── STOP: forward stop to content script ─────────────────────────────────
   if (req.type === 'STOP_SEARCH') {
     setExtractionStatus({ isExtracting: false });
+    closeActiveDetailTab();
     if (req.tabId) {
       chrome.tabs.sendMessage(req.tabId, { action: 'STOP_EXTRACTION' }, () => {
         if (chrome.runtime.lastError) {
@@ -106,6 +109,14 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
     }
     sendResponse({ status: 'stopping' });
     return false;
+  }
+
+  // ── FB_OPEN_AND_SCRAPE: open detail tab in background and scrape ────────
+  if (req.type === 'FB_OPEN_AND_SCRAPE' || req.action === 'FB_OPEN_AND_SCRAPE') {
+    openAndScrapeFacebookPage(req.url).then((res) => {
+      sendResponse(res);
+    });
+    return true;
   }
 
   // ── SAVE_LEAD (Serialized Queue & Deduplication) ──────────────────────────
