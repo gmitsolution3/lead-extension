@@ -78,9 +78,9 @@ function pingContentScript(tabId: number, maxAttempts = 20): Promise<boolean> {
 /**
  * Sends SCRAPE_FB_DETAIL to the tab content script.
  */
-function sendScrapeMessage(tabId: number): Promise<FbDetailResult> {
+function sendScrapeMessage(tabId: number, nameHint?: string): Promise<FbDetailResult> {
   return new Promise((resolve) => {
-    chrome.tabs.sendMessage(tabId, { action: 'SCRAPE_FB_DETAIL' }, (response) => {
+    chrome.tabs.sendMessage(tabId, { action: 'SCRAPE_FB_DETAIL', nameHint }, (response) => {
       if (chrome.runtime.lastError || !response) {
         resolve({
           ok: false,
@@ -99,7 +99,10 @@ function sendScrapeMessage(tabId: number): Promise<FbDetailResult> {
  * the left-hand panel hydration, extracts contact details in a single stage,
  * retries once on reload if the panel was missing, and closes the tab.
  */
-export async function openAndScrapeFacebookPage(pageUrl: string): Promise<FbDetailResult> {
+export async function openAndScrapeFacebookPage(
+  pageUrl: string,
+  nameHint?: string
+): Promise<FbDetailResult> {
   await closeActiveDetailTab();
 
   let tabId: number | null = null;
@@ -126,7 +129,7 @@ export async function openAndScrapeFacebookPage(pageUrl: string): Promise<FbDeta
     }
 
     // 4. Scrape the main Page's left-hand panel
-    let res = await sendScrapeMessage(tabId);
+    let res = await sendScrapeMessage(tabId, nameHint);
 
     // 5. Retry once if panel was not found and session is not blocked
     const isBlocked =
@@ -146,7 +149,7 @@ export async function openAndScrapeFacebookPage(pageUrl: string): Promise<FbDeta
       if (reloadLoaded) {
         const reloadAlive = await pingContentScript(tabId, 20);
         if (reloadAlive) {
-          res = await sendScrapeMessage(tabId);
+          res = await sendScrapeMessage(tabId, nameHint);
         }
       }
 
@@ -164,7 +167,7 @@ export async function openAndScrapeFacebookPage(pageUrl: string): Promise<FbDeta
           await chrome.tabs.update(tabId, { url: aboutUrl });
           if (await waitForTabComplete(tabId, 20000)) {
             if (await pingContentScript(tabId, 15)) {
-              res = await sendScrapeMessage(tabId);
+              res = await sendScrapeMessage(tabId, nameHint);
             }
           }
         } catch (e) {

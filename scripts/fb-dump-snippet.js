@@ -138,11 +138,35 @@
   }
 
   console.log(`[LeadScraper][FB][DUMP] URL: ${window.location.href}`);
-  console.log(`Found ${sections.length} panel rows across sections:`);
+  console.log('--- Headings & Metadata Diagnostics ---');
+  const h1Data = [...document.querySelectorAll('h1')].map((h) => ({
+    text: h.textContent.trim().slice(0, 60),
+    inMain: !!main?.contains(h),
+    ancestorRole: h.closest('[role]')?.getAttribute('role'),
+    buttonText: h.querySelector('div[role=button]')?.textContent.trim().slice(0, 60),
+    visible: h.checkVisibility ? h.checkVisibility() : true,
+  }));
+  console.table(h1Data);
+  console.log(
+    'document.title:',
+    document.title,
+    '| og:title:',
+    document.querySelector('meta[property="og:title"]')?.getAttribute('content')
+  );
+
+  console.log(`\nFound ${sections.length} panel rows across sections:`);
   console.table(sections);
 
+  const fullDump = {
+    url: window.location.href,
+    title: document.title,
+    ogTitle: document.querySelector('meta[property="og:title"]')?.getAttribute('content'),
+    headings: h1Data,
+    panelRows: sections,
+  };
+
   if (typeof copy === 'function') {
-    copy(JSON.stringify(sections, null, 2));
-    console.log('[LeadScraper] Table copied to clipboard as JSON!');
+    copy(JSON.stringify(fullDump, null, 2));
+    console.log('[LeadScraper] Full diagnostic dump copied to clipboard as JSON!');
   }
 })();

@@ -3,8 +3,6 @@ import { generateLeadId } from '@/types/lead';
 import {
   jitter,
   sleep,
-  normalizeName,
-  namesMatch,
   parseCardName,
   saveLead,
 } from './domUtils';
@@ -14,7 +12,6 @@ import {
   extractWhatsApp,
   isInternalGoogleDomain,
   isSocialSharingOrExcluded,
-  normalizeUrl,
 } from '@/lib/url';
 import type { FbDetailResult } from './facebookDetail';
 import {
@@ -22,45 +19,247 @@ import {
   validateEmail,
   validateWebsite,
   validateAddress,
-  FB_ENABLE_ABOUT_FALLBACK,
+  isGenericFbName,
 } from './facebookDetail';
 
-// Set to true if you wish to save Facebook Pages that have no phone, email, website, or social profiles
-export const FB_SAVE_LEADS_WITHOUT_CONTACT = false;
+// Section 3: Save Pages that have no contact details (name + Facebook URL)
+export const FB_SAVE_LEADS_WITHOUT_CONTACT = true;
 
 export interface Candidate {
   pageUrl: string;
+  pageKey: string;
   nameHint?: string;
   addressHint?: string;
+  attempts?: number;
 }
 
-// ── Clean Facebook Page URL ─────────────────────────────────────────────────
-export function cleanFacebookPageUrl(rawUrl: string): string {
-  if (!rawUrl) return '';
+// ── Section 1: Reserved Segment Parsing & Exact Facebook URL Matching ───────
+
+export const FB_RESERVED_FIRST_SEGMENTS = new Set([
+  'search',
+  'groups',
+  'events',
+  'event',
+  'marketplace',
+  'watch',
+  'gaming',
+  'photo',
+  'photos',
+  'hashtag',
+  'share',
+  'sharer',
+  'sharer.php',
+  'dialog',
+  'login',
+  'login.php',
+  'recover',
+  'help',
+  'settings',
+  'notifications',
+  'messages',
+  'stories',
+  'story.php',
+  'reel',
+  'reels',
+  'bookmarks',
+  'fundraisers',
+  'ads',
+  'policies',
+  'terms',
+  'privacy',
+  'legal',
+  'careers',
+  'checkpoint',
+  'home',
+  'home.php',
+  'index',
+  'about',
+  'business',
+  'permalink.php',
+  'media',
+  'video',
+  'videos',
+  'live',
+  'friends',
+  'memories',
+  'saved',
+  'offers',
+  'jobs',
+  'places',
+  'public',
+  'pg',
+  'lite',
+  'flx',
+  'l.php',
+  'plugins',
+  'tr',
+  'ajax',
+  'api',
+]);
+
+export const FB_PAGE_TAB_SEGMENTS = new Set([
+  'about',
+  'posts',
+  'photos',
+  'videos',
+  'reels',
+  'reviews',
+  'services',
+  'community',
+  'mentions',
+  'followers',
+  'following',
+  'photos_by',
+  'shop',
+  'offers',
+  'events',
+  'groups',
+  'map',
+]);
+
+export interface ParsedFbPage {
+  key: string;
+  canonical: string;
+  kind: 'id' | 'slug';
+}
+
+export function parseFbPageUrl(raw: string): ParsedFbPage | null {
+  if (!raw) return null;
+  let u: URL;
   try {
-    let target = rawUrl.trim();
-    if (target.startsWith('/')) {
-      target = 'https://www.facebook.com' + target;
-    }
-    const parsed = new URL(target);
-    const host = parsed.hostname.toLowerCase();
-    if (!host.includes('facebook.com') && !host.includes('fb.com')) {
-      return '';
-    }
-
-    // Keep ?id= for profile.php
-    if (parsed.pathname === '/profile.php') {
-      const id = parsed.searchParams.get('id');
-      return id
-        ? `https://www.facebook.com/profile.php?id=${id}`
-        : 'https://www.facebook.com/profile.php';
-    }
-
-    // Strip tracking parameters
-    return `https://www.facebook.com${parsed.pathname}`.replace(/\/+$/, '');
+    const t = raw.trim();
+    u = new URL(
+      t.startsWith('/')
+        ? 'https://www.facebook.com' + t
+        : t.startsWith('//')
+        ? 'https:' + t
+        : t
+    );
   } catch {
-    return rawUrl;
+    return null;
   }
+  const host = u.hostname.toLowerCase();
+  if (
+    !(
+      host === 'facebook.com' ||
+      host.endsWith('.facebook.com') ||
+      host === 'fb.com' ||
+      host.endsWith('.fb.com')
+    )
+  ) {
+    return null;
+  }
+
+  const segs = u.pathname
+    .split('/')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (segs.length === 0) return null;
+  const first = segs[0].toLowerCase();
+
+  // profile.php?id=123
+  if (first === 'profile.php') {
+    const id = u.searchParams.get('id');
+    return id && /^\d+$/.test(id)
+      ? {
+          kind: 'id',
+          key: `id:${id}`,
+          canonical: `https://www.facebook.com/profile.php?id=${id}`,
+        }
+      : null;
+  }
+  // /people/<name>/<id>
+  if (first === 'people' && segs.length >= 2) {
+    const last = segs[segs.length - 1];
+    const m = last.match(/(\d{5,})$/);
+    return {
+      kind: m ? 'id' : 'slug',
+      key: m ? `id:${m[1]}` : `slug:${last.toLowerCase()}`,
+      canonical: `https://www.facebook.com/${segs.join('/')}`,
+    };
+  }
+  // /pages/...
+  if (first === 'pages' && segs.length >= 2) {
+    const last = segs[segs.length - 1];
+    const m = last.match(/(\d{5,})$/);
+    return {
+      kind: m ? 'id' : 'slug',
+      key: m ? `id:${m[1]}` : `slug:${last.toLowerCase()}`,
+      canonical: `https://www.facebook.com/${segs.join('/')}`,
+    };
+  }
+  // /p/<Name>-<id>
+  if (first === 'p' && segs.length >= 2) {
+    const m = segs[1].match(/(\d{8,})$/);
+    return {
+      kind: m ? 'id' : 'slug',
+      key: m ? `id:${m[1]}` : `slug:${segs[1].toLowerCase()}`,
+      canonical: `https://www.facebook.com/p/${segs[1]}`,
+    };
+  }
+  // /<vanity> or /<vanity>/<tab>
+  if (
+    !FB_RESERVED_FIRST_SEGMENTS.has(first) &&
+    /^[A-Za-z0-9._-]{3,}$/.test(segs[0])
+  ) {
+    if (
+      segs.length === 1 ||
+      (segs.length === 2 && FB_PAGE_TAB_SEGMENTS.has(segs[1].toLowerCase()))
+    ) {
+      return {
+        kind: 'slug',
+        key: `slug:${first}`,
+        canonical: `https://www.facebook.com/${segs[0]}`,
+      };
+    }
+  }
+  return null;
+}
+
+export function isPageLikeUrl(url: string): boolean {
+  return parseFbPageUrl(url) !== null;
+}
+
+export function isFacebookSystemLink(url: string): boolean {
+  if (!url || url === '#' || url.startsWith('javascript:')) return true;
+  try {
+    const t = url.trim();
+    const u = new URL(
+      t.startsWith('/')
+        ? 'https://www.facebook.com' + t
+        : t.startsWith('//')
+        ? 'https:' + t
+        : t
+    );
+    const host = u.hostname.toLowerCase();
+    const isFb =
+      host === 'facebook.com' ||
+      host.endsWith('.facebook.com') ||
+      host === 'fb.com' ||
+      host.endsWith('.fb.com');
+    if (!isFb) return false;
+    return parseFbPageUrl(url) === null;
+  } catch {
+    return false;
+  }
+}
+
+export function cleanFacebookPageUrl(rawUrl: string): string {
+  return parseFbPageUrl(rawUrl)?.canonical ?? '';
+}
+
+export function prettifySlug(url: string): string {
+  const p = parseFbPageUrl(url);
+  if (!p) return '';
+  if (p.kind === 'slug') {
+    const slug = p.key.replace(/^slug:/, '');
+    return slug
+      .split(/[._-]+/)
+      .filter(Boolean)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
+      .join(' ');
+  }
+  return '';
 }
 
 // ── Unwrap Facebook Outbound Link (l.facebook.com/l.php?u=...) ───────────────
@@ -86,100 +285,6 @@ export function unwrapFacebookOutboundUrl(rawUrl: string): string {
     // ignore
   }
   return rawUrl;
-}
-
-// Filter out internal Facebook system / utility links
-export function isFacebookSystemLink(url: string): boolean {
-  if (!url) return true;
-  const lower = url.toLowerCase();
-  const excludedPaths = [
-    '/sharer',
-    '/dialog',
-    '/login',
-    '/recover',
-    '/help',
-    '/hashtag',
-    '/policies',
-    '/settings',
-    '/photo',
-    '/photos',
-    '/watch',
-    '/groups',
-    '/ads',
-    '/terms',
-    '/privacy',
-    '/messages',
-    '/notifications',
-    '/bookmarks',
-    '/gaming',
-    '/marketplace',
-    '/events',
-    '/fundraisers',
-  ];
-  return excludedPaths.some((p) => lower.includes(p));
-}
-
-// Check if a URL points to a Facebook Page profile / vanity
-export function isPageLikeUrl(url: string): boolean {
-  if (!url) return false;
-  try {
-    const parsed = new URL(url);
-    const host = parsed.hostname.toLowerCase();
-    if (!host.includes('facebook.com') && !host.includes('fb.com')) return false;
-
-    const path = parsed.pathname.toLowerCase().replace(/\/+$/, '');
-    if (!path || path === '' || path === '/') return false;
-
-    if (path === '/profile.php') {
-      return Boolean(parsed.searchParams.get('id'));
-    }
-
-    if (isFacebookSystemLink(path)) return false;
-
-    const excluded = [
-      '/search',
-      '/groups',
-      '/events',
-      '/marketplace',
-      '/watch',
-      '/gaming',
-      '/photo',
-      '/photos',
-      '/hashtag',
-      '/share',
-      '/dialog',
-      '/login',
-      '/help',
-      '/settings',
-      '/notifications',
-      '/messages',
-      '/stories',
-      '/reels',
-      '/reel',
-    ];
-    if (excluded.some((p) => path.startsWith(p))) return false;
-
-    if (
-      path.startsWith('/people/') ||
-      path.startsWith('/pages/') ||
-      path.startsWith('/p/')
-    ) {
-      return true;
-    }
-
-    const segments = path.split('/').filter(Boolean);
-    if (segments.length === 1) {
-      const slug = segments[0];
-      if (['home', 'index', 'about', 'privacy', 'terms', 'help'].includes(slug)) {
-        return false;
-      }
-      return true;
-    }
-
-    return false;
-  } catch {
-    return false;
-  }
 }
 
 // ── Extract Data from a Facebook Search Result Card (Strict / Unit-testable) ─
@@ -398,97 +503,145 @@ export function findFacebookCards(root: ParentNode = document): Element[] {
   return cards;
 }
 
-// ── Harvest Candidate URLs From Results Feed ────────────────────────────────
+// ── Harvest Candidate URLs From Results Feed (Step 2: Key-based deduplication) ───
 export function harvestCandidates(
   root: ParentNode = document,
   queue: Candidate[],
-  seen: Set<string>,
-  knownPages: Set<string>,
-  knownNames: Set<string>
+  seenKeys: Set<string>,
+  knownPageKeys: Set<string>,
+  metrics?: { skippedKnownKey?: number; skippedNotPageUrl?: number }
 ): number {
   const feed =
     root.querySelector('div[role="feed"]') ||
     root.querySelector('div[role="main"]') ||
     root;
 
-  const anchors = Array.from(feed.querySelectorAll<HTMLAnchorElement>('a[href]'));
+  const cards = findFacebookCards(feed);
   let addedCount = 0;
 
-  for (const a of anchors) {
-    if (a.hasAttribute('data-lead-processed')) continue;
-    a.setAttribute('data-lead-processed', 'true');
+  for (const card of cards) {
+    const anchors = Array.from(card.querySelectorAll<HTMLAnchorElement>('a[href]'));
+    let validAnchor: HTMLAnchorElement | null = null;
+    let parsedPage: ParsedFbPage | null = null;
 
-    const rawHref = a.getAttribute('href') || a.href || '';
-    if (!rawHref || rawHref === '#' || rawHref.startsWith('javascript:')) continue;
-    if (isFacebookSystemLink(rawHref)) continue;
-
-    const cleaned = cleanFacebookPageUrl(rawHref);
-    if (!cleaned || !isPageLikeUrl(cleaned)) continue;
-
-    const normUrl = normalizeUrl(cleaned);
-    if (seen.has(normUrl)) continue;
-    seen.add(normUrl);
-
-    // Skip already saved pages before opening
-    if (knownPages.has(normUrl)) {
-      continue;
-    }
-
-    // Extract name hint
-    const headingEl =
-      a.querySelector('h2, h3, [role="heading"], strong, span[dir="auto"]') ||
-      a.closest('div[role="article"], div[role="feed"] > div')?.querySelector(
-        'h2, h3, [role="heading"]'
-      ) ||
-      a;
-    const rawName =
-      headingEl?.textContent?.trim() || a.getAttribute('aria-label') || '';
-    const nameHint = parseCardName(rawName);
-
-    // Skip if name is already known and we don't need to re-open
-    if (
-      nameHint &&
-      knownNames.size > 0 &&
-      Array.from(knownNames).some((kn) => namesMatch(kn, nameHint))
-    ) {
-      continue;
-    }
-
-    // Extract address hint from surrounding card
-    let addressHint: string | undefined;
-    const cardEl =
-      a.closest('div[role="article"], div[role="feed"] > div') || a.parentElement;
-    if (cardEl) {
-      const textEls = Array.from(
-        cardEl.querySelectorAll('span[dir="auto"], div[dir="auto"]')
-      );
-      for (const el of textEls) {
-        const text = el.textContent?.trim() || '';
-        const segments = text.split(/[·•|]/).map((s) => s.trim());
-        for (const seg of segments) {
-          const isLoc =
-            /\b(?:dhaka|chittagong|sylhet|rajshahi|khulna|barisal|rangpur|mymensingh|comilla|mirpur|gulshan|banani|dhanmondi|uttara|mohammadpur|road|street|st|lane|ave|avenue|sector|block|bd|bangladesh)\b/i.test(
-              seg
-            ) || /(?:ঢাকা|মিরপুর|গুলশান|বনানী|ধানমন্ডি|উত্তরা|রোড|ব্লক|সেক্টর)/.test(seg);
-          const isMeta =
-            seg.includes('followers') ||
-            seg.includes('likes') ||
-            seg.includes('following');
-          if (isLoc && !isMeta) {
-            addressHint = seg;
-            break;
-          }
-        }
-        if (addressHint) break;
+    for (const a of anchors) {
+      if (a.hasAttribute('data-lead-processed')) continue;
+      const rawHref = a.getAttribute('href') || a.href || '';
+      if (!rawHref || rawHref === '#' || rawHref.startsWith('javascript:')) continue;
+      const p = parseFbPageUrl(rawHref);
+      if (p) {
+        validAnchor = a;
+        parsedPage = p;
+        break;
       }
     }
 
+    if (!validAnchor || !parsedPage) {
+      if (metrics && anchors.length > 0) {
+        metrics.skippedNotPageUrl = (metrics.skippedNotPageUrl || 0) + 1;
+      }
+      continue;
+    }
+    validAnchor.setAttribute('data-lead-processed', 'true');
+
+    const pageKey = parsedPage.key;
+    if (seenKeys.has(pageKey)) continue;
+    seenKeys.add(pageKey);
+
+    if (knownPageKeys.has(pageKey)) {
+      if (metrics) {
+        metrics.skippedKnownKey = (metrics.skippedKnownKey || 0) + 1;
+      }
+      continue;
+    }
+
+    // Name hint from card heading
+    const headingEl =
+      card.querySelector('h2, h3, [role="heading"]') ||
+      validAnchor.querySelector('h2, h3, strong, span[dir="auto"]') ||
+      validAnchor;
+    const rawName =
+      headingEl?.textContent?.trim() || validAnchor.getAttribute('aria-label') || '';
+    const nameHint = parseCardName(rawName);
+
+    // Address hint from card text
+    let addressHint: string | undefined;
+    const textEls = Array.from(
+      card.querySelectorAll('span[dir="auto"], div[dir="auto"]')
+    );
+    for (const el of textEls) {
+      const text = el.textContent?.trim() || '';
+      const segments = text.split(/[·•|]/).map((s) => s.trim());
+      for (const seg of segments) {
+        const isLoc =
+          /\b(?:dhaka|chittagong|sylhet|rajshahi|khulna|barisal|rangpur|mymensingh|comilla|mirpur|gulshan|banani|dhanmondi|uttara|mohammadpur|road|street|st|lane|ave|avenue|sector|block|bd|bangladesh)\b/i.test(
+            seg
+          ) || /(?:ঢাকা|মিরপুর|গুলশান|বনানী|ধানমন্ডি|উত্তরা|রোড|ব্লক|সেক্টর)/.test(seg);
+        const isMeta =
+          seg.includes('followers') ||
+          seg.includes('likes') ||
+          seg.includes('following') ||
+          seg.toLowerCase().includes('open') ||
+          seg.toLowerCase().includes('closed');
+        if (isLoc && !isMeta) {
+          addressHint = seg;
+          break;
+        }
+      }
+      if (addressHint) break;
+    }
+
     queue.push({
-      pageUrl: cleaned,
+      pageUrl: parsedPage.canonical,
+      pageKey,
       nameHint: nameHint || undefined,
       addressHint,
+      attempts: 0,
     });
     addedCount++;
+  }
+
+  // Fallback if cards were not detected: scan anchors directly
+  if (cards.length === 0) {
+    const anchors = Array.from(feed.querySelectorAll<HTMLAnchorElement>('a[href]'));
+    for (const a of anchors) {
+      if (a.hasAttribute('data-lead-processed')) continue;
+      a.setAttribute('data-lead-processed', 'true');
+      const rawHref = a.getAttribute('href') || a.href || '';
+      if (!rawHref || rawHref === '#' || rawHref.startsWith('javascript:')) continue;
+      const parsed = parseFbPageUrl(rawHref);
+      if (!parsed) {
+        if (metrics) {
+          metrics.skippedNotPageUrl = (metrics.skippedNotPageUrl || 0) + 1;
+        }
+        continue;
+      }
+
+      if (seenKeys.has(parsed.key)) continue;
+      seenKeys.add(parsed.key);
+
+      if (knownPageKeys.has(parsed.key)) {
+        if (metrics) {
+          metrics.skippedKnownKey = (metrics.skippedKnownKey || 0) + 1;
+        }
+        continue;
+      }
+
+      const headingEl =
+        a.querySelector('h2, h3, [role="heading"], strong, span[dir="auto"]') ||
+        a.closest('div[role="article"], div[role="feed"] > div')?.querySelector('h2, h3, [role="heading"]') ||
+        a;
+      const rawName = headingEl?.textContent?.trim() || a.getAttribute('aria-label') || '';
+      const nameHint = parseCardName(rawName);
+
+      queue.push({
+        pageUrl: parsed.canonical,
+        pageKey: parsed.key,
+        nameHint: nameHint || undefined,
+        attempts: 0,
+      });
+      addedCount++;
+    }
   }
 
   return addedCount;
@@ -506,21 +659,24 @@ export function isActionable(lead: Lead): boolean {
   );
 }
 
-// ── Build Merged Lead Object ────────────────────────────────────────────────
+// ── Build Merged Lead Object (Step 6.5 & 7.4) ───────────────────────────────
 export function buildLead(c: Candidate, res: FbDetailResult): Lead {
   const detail = res.lead;
   const canonicalUrl = cleanFacebookPageUrl(c.pageUrl);
 
-  const name =
-    (detail?.name && detail.name !== 'Facebook Business Page'
-      ? detail.name
-      : '') ||
-    c.nameHint ||
-    'Facebook Page';
+  const detailName =
+    detail?.name && !isGenericFbName(detail.name) ? detail.name : '';
+  const hint = c.nameHint && !isGenericFbName(c.nameHint) ? c.nameHint : '';
+  const slugName = prettifySlug(c.pageUrl);
+  const name = detailName || hint || slugName;
+
   const phone = detail?.phone || '';
   const email = detail?.email || '';
   const website = detail?.website || ''; // Preserves '' if no external website exists
-  const address = detail?.address || c.addressHint || undefined;
+
+  // detail?.address first; fallback to c.addressHint ONLY if panel was not found
+  const address = detail?.address || (!res.panelFound ? c.addressHint : undefined);
+
   const whatsapp = detail?.whatsapp;
   const instagram = detail?.instagram;
   const linkedin = detail?.linkedin;
@@ -541,7 +697,10 @@ export function buildLead(c: Candidate, res: FbDetailResult): Lead {
 }
 
 // ── Request Detail Scrape with Hard Timeout ─────────────────────────────────
-function requestDetail(pageUrl: string): Promise<FbDetailResult> {
+function requestDetail(
+  pageUrl: string,
+  nameHint?: string
+): Promise<FbDetailResult> {
   return new Promise((resolve) => {
     let completed = false;
     const timer = setTimeout(() => {
@@ -552,7 +711,7 @@ function requestDetail(pageUrl: string): Promise<FbDetailResult> {
     }, 60000);
 
     chrome.runtime.sendMessage(
-      { action: 'FB_OPEN_AND_SCRAPE', url: pageUrl },
+      { action: 'FB_OPEN_AND_SCRAPE', url: pageUrl, nameHint },
       (res) => {
         if (!completed) {
           completed = true;
@@ -580,66 +739,131 @@ export async function scrapeFacebookPages(
   console.log('[LeadScraper][FB] Starting Facebook orchestrator. Limit:', limit);
 
   const queue: Candidate[] = [];
-  const seen = new Set<string>();
-  const knownPages = new Set<string>(
-    (knownLeads?.websites ?? []).map(normalizeUrl)
-  );
-  const knownNames = new Set<string>(
-    (knownLeads?.normalizedNames ?? []).map(normalizeName)
-  );
-  const knownPhones = new Set<string>(
-    (knownLeads?.phoneDigits ?? []).map((d) => d.replace(/\D/g, ''))
-  );
+  const seenKeys = new Set<string>();
+  const knownPageKeys = new Set<string>();
 
-  let saved = 0;
-  let failed = 0;
-  let skippedNoContact = 0;
+  for (const entry of knownLeads?.websites ?? []) {
+    const p = parseFbPageUrl(entry);
+    if (p) knownPageKeys.add(p.key);
+  }
+
+  let discovered = 0;
+  const metrics = { skippedKnownKey: 0, skippedNotPageUrl: 0 };
+  let opened = 0;
+  let savedWithContact = 0;
+  let savedNoContact = 0;
+  let merged = 0;
+  let retried = 0;
+  const failed: Record<string, number> = {};
+  let blocked = 0;
   let consecutiveBlocks = 0;
-  let stalls = 0;
-  let lastScrollHeight = 0;
 
   // Let initial search results render
   await sleep(2500);
 
-  while (isActive()) {
-    harvestCandidates(document, queue, seen, knownPages, knownNames);
+  const feedContainer =
+    document.querySelector('div[role="feed"]') ||
+    document.querySelector('div[role="main"]') ||
+    document.body;
 
-    if (queue.length === 0) {
-      window.scrollBy({ top: 600, behavior: 'smooth' });
-      await jitter(1500, 2500);
+  // Continuous harvesting via MutationObserver
+  let debounceTimer: any = null;
+  const observer = new MutationObserver(() => {
+    if (!isActive()) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      if (!isActive()) return;
+      const count = harvestCandidates(feedContainer, queue, seenKeys, knownPageKeys, metrics);
+      discovered += count;
+    }, 300);
+  });
 
-      const newHeight =
-        document.documentElement.scrollHeight || document.body.scrollHeight;
-      if (newHeight === lastScrollHeight) {
-        stalls++;
-        if (stalls >= 5) {
-          console.log('[LeadScraper][FB] End of feed reached (5 stalls). Stopping.');
+  try {
+    observer.observe(feedContainer, { childList: true, subtree: true });
+  } catch (e) {
+    console.warn('[LeadScraper][FB] MutationObserver observe failed:', e);
+  }
+
+  // Initial harvest
+  const initCount = harvestCandidates(feedContainer, queue, seenKeys, knownPageKeys, metrics);
+  discovered += initCount;
+
+  let isEndOfFeed = false;
+  let producerRunning = true;
+  let consecutiveEmptyScrolls = 0;
+  let lastScrollHeight = 0;
+
+  // Step 4.2: Producer loop
+  async function runProducer() {
+    while (isActive() && !isEndOfFeed && producerRunning) {
+      if (queue.length < 8) {
+        const scrollDelta = Math.round(window.innerHeight * 0.8) || 600;
+        window.scrollBy({ top: scrollDelta, behavior: 'smooth' });
+        await jitter(2500, 3500);
+
+        const currentHeight =
+          document.documentElement.scrollHeight || document.body.scrollHeight;
+        const prevSeenSize = seenKeys.size;
+        const newlyHarvested = harvestCandidates(feedContainer, queue, seenKeys, knownPageKeys);
+        discovered += newlyHarvested;
+
+        const hasProgressBar = !!feedContainer.querySelector('[role="progressbar"]');
+        const heightGrew = currentHeight > lastScrollHeight;
+        const keysGrew = seenKeys.size > prevSeenSize;
+
+        if (!keysGrew && !heightGrew && !hasProgressBar) {
+          consecutiveEmptyScrolls++;
+          if (consecutiveEmptyScrolls >= 8) {
+            console.log(
+              `[LeadScraper][FB] End of feed reached (8 consecutive empty scrolls). Discovered keys: ${seenKeys.size}`
+            );
+            isEndOfFeed = true;
+            break;
+          }
+        } else {
+          consecutiveEmptyScrolls = 0;
+        }
+        lastScrollHeight = currentHeight;
+      } else {
+        await sleep(1000);
+      }
+    }
+  }
+
+  const producerPromise = runProducer();
+
+  try {
+    while (isActive()) {
+      if (queue.length === 0) {
+        if (isEndOfFeed) {
+          console.log('[LeadScraper][FB] Queue empty and end of feed reached. Done.');
           break;
         }
-      } else {
-        stalls = 0;
+        await sleep(500);
+        continue;
       }
-      lastScrollHeight = newHeight;
-      continue;
-    }
 
-    const candidate = queue.shift()!;
-    if (!candidate.pageUrl) continue;
+      const candidate = queue.shift()!;
+      if (!candidate.pageUrl) continue;
 
-    console.log('[LeadScraper][FB] Visiting Page detail:', candidate.pageUrl);
-    const res = await requestDetail(candidate.pageUrl);
-    if (!isActive()) break;
-
-    if (!res?.ok || (!res?.panelFound && !FB_ENABLE_ABOUT_FALLBACK)) {
-      failed++;
-      console.warn(
-        `[LeadScraper][FB] Failed to read ${candidate.pageUrl}: ${res?.reason || 'panel_not_found'}`
+      opened++;
+      console.log(
+        `[LeadScraper][FB] Visiting Page detail (${opened}):`,
+        candidate.pageUrl,
+        candidate.nameHint ? `("${candidate.nameHint}")` : ''
       );
-      if (
+
+      const res = await requestDetail(candidate.pageUrl, candidate.nameHint);
+      if (!isActive()) break;
+
+      // Handle outcomes: Blocked, Transient, Valid
+      const isBlocked =
         res?.reason === 'login' ||
         res?.reason === 'checkpoint' ||
-        res?.reason === 'rate_limit'
-      ) {
+        res?.reason === 'rate_limit';
+
+      if (isBlocked) {
+        blocked++;
         consecutiveBlocks++;
         if (consecutiveBlocks >= 2) {
           console.error(
@@ -653,7 +877,7 @@ export async function scrapeFacebookPages(
             },
             () => {
               if (chrome.runtime.lastError) {
-                /* ignore */
+                // ignore
               }
             }
           );
@@ -661,61 +885,138 @@ export async function scrapeFacebookPages(
         }
         console.log('[LeadScraper][FB] Block signal received. Cooling down...');
         await jitter(30000, 60000);
+        if ((candidate.attempts || 0) < 1) {
+          queue.push({ ...candidate, attempts: (candidate.attempts || 0) + 1 });
+        }
+        continue;
       }
-      continue; // Never save unverified leads
-    }
 
-    consecutiveBlocks = 0;
-    const lead = buildLead(candidate, res);
+      consecutiveBlocks = 0;
 
-    if (!isActionable(lead) && !FB_SAVE_LEADS_WITHOUT_CONTACT) {
-      skippedNoContact++;
+      // Add pageId / canonical key to seenKeys
+      if (candidate.pageUrl) {
+        const parsed = parseFbPageUrl(candidate.pageUrl);
+        if (parsed) seenKeys.add(parsed.key);
+      }
+      if (res?.pageId) {
+        seenKeys.add(`id:${res.pageId}`);
+      }
+
+      // Check transient failure (retry up to 3 attempts total)
+      const isTransient =
+        !res?.ok &&
+        (res?.reason === 'timeout' ||
+          res?.reason === 'navigation_failed' ||
+          res?.reason === 'no_content_script' ||
+          res?.reason === 'name_not_found' ||
+          (res?.reason === 'panel_not_found' && !res?.lead?.name));
+
+      if (isTransient) {
+        const attempts = (candidate.attempts || 0) + 1;
+        if (attempts < 3) {
+          retried++;
+          console.log(
+            `[LeadScraper][FB] Transient failure (${res?.reason || 'unknown'}) for ${candidate.pageUrl}. Retrying (attempt ${attempts + 1}/3)...`
+          );
+          await jitter(2000 * attempts, 4000 * attempts);
+          queue.push({ ...candidate, attempts });
+        } else {
+          const reason = res?.reason || 'unknown';
+          failed[reason] = (failed[reason] || 0) + 1;
+          console.warn(
+            `[LeadScraper][FB] Page failed after 3 attempts: ${candidate.pageUrl} (${reason})`
+          );
+        }
+        continue;
+      }
+
+      const lead = buildLead(candidate, res);
+
+      // Verify name is not generic
+      if (!lead.name || isGenericFbName(lead.name)) {
+        const attempts = (candidate.attempts || 0) + 1;
+        if (attempts < 3) {
+          retried++;
+          await jitter(2000 * attempts, 4000 * attempts);
+          queue.push({ ...candidate, attempts });
+        } else {
+          failed['name_not_found'] = (failed['name_not_found'] || 0) + 1;
+          console.warn(
+            `[LeadScraper][FB] Dropped lead with generic or missing name: ${candidate.pageUrl}`
+          );
+        }
+        continue;
+      }
+
+      const hasContact = isActionable(lead);
+      if (!hasContact && !FB_SAVE_LEADS_WITHOUT_CONTACT) {
+        console.log(
+          '[LeadScraper][FB] Skipped lead without contact details:',
+          lead.name
+        );
+        continue;
+      }
+
+      const saveRes = await saveLead(lead);
+      if (saveRes?.status === 'merged' || saveRes?.status === 'duplicate') {
+        merged++;
+        console.log(
+          `[LeadScraper][FB] Merged lead: ${lead.name} ${saveRes.by ? `(by ${saveRes.by})` : ''}`
+        );
+      } else {
+        if (hasContact) {
+          savedWithContact++;
+        } else {
+          savedNoContact++;
+        }
+      }
+
+      const totalSaved = savedWithContact + savedNoContact;
       console.log(
-        '[LeadScraper][FB] Skipped lead without contact details:',
-        lead.name
+        `[LeadScraper][FB] Saved detail lead (${totalSaved}/${limit || 'All'}): ${lead.name}`
       );
-      continue;
+
+      if (limit > 0 && totalSaved >= limit) {
+        console.log(
+          `[LeadScraper][FB] Target limit of ${limit} saved leads reached. Done.`
+        );
+        break;
+      }
+
+      // Humanized pacing
+      await jitter(3500, 8000);
+      if (totalSaved % 15 === 0 && totalSaved > 0) {
+        console.log(
+          '[LeadScraper][FB] Rest pause after 15 pages (20-40s)...'
+        );
+        await jitter(20000, 40000);
+      }
     }
-
-    // In-session deduplication against known leads
-    const phoneDigits = (lead.phone || '').replace(/\D/g, '');
-    if (phoneDigits.length >= 7 && knownPhones.has(phoneDigits)) {
-      console.log(
-        '[LeadScraper][FB] Skipping duplicate phone in session:',
-        lead.name
-      );
-      continue;
-    }
-
-    if (phoneDigits.length >= 7) knownPhones.add(phoneDigits);
-    if (lead.name) knownNames.add(normalizeName(lead.name));
-    if (lead.facebook) knownPages.add(normalizeUrl(lead.facebook));
-
-    saveLead(lead);
-    saved++;
-    console.log(
-      `[LeadScraper][FB] Saved detail lead (${saved}/${limit || 'All'}):`,
-      lead.name
-    );
-
-    if (limit > 0 && saved >= limit) {
-      console.log(
-        `[LeadScraper][FB] Target limit of ${limit} saved leads reached. Done.`
-      );
-      break;
-    }
-
-    // Humanized pacing
-    await jitter(3500, 8000);
-    if (saved % 15 === 0) {
-      console.log(
-        '[LeadScraper][FB] Rest pause after 15 pages (20-40s)...'
-      );
-      await jitter(20000, 40000);
-    }
+  } finally {
+    producerRunning = false;
+    observer.disconnect();
+    if (debounceTimer) clearTimeout(debounceTimer);
+    await producerPromise.catch(() => {});
   }
 
-  console.log(
-    `[LeadScraper][FB] extraction finished summary: saved=${saved}, failed=${failed}, skippedNoContact=${skippedNoContact}, blocked=${consecutiveBlocks}`
-  );
+  const summary = {
+    discovered,
+    skippedKnownKey: metrics.skippedKnownKey,
+    skippedNotPageUrl: metrics.skippedNotPageUrl,
+    opened,
+    savedWithContact,
+    savedNoContact,
+    merged,
+    retried,
+    failed,
+    blocked,
+  };
+
+  console.log('[LeadScraper][FB] Final Run Summary:');
+  console.table(summary);
+  chrome.runtime.sendMessage({ type: 'FB_RUN_SUMMARY', summary }, () => {
+    if (chrome.runtime.lastError) {
+      // ignore
+    }
+  });
 }

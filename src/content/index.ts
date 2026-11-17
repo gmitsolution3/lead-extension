@@ -37,7 +37,7 @@ try {
         return true;
       }
       if (req.action === 'SCRAPE_FB_DETAIL') {
-        scrapeFbDetailPage()
+        scrapeFbDetailPage(req.nameHint)
           .then((res) => sendResponse(res))
           .catch((err) =>
             sendResponse({ ok: false, reason: String(err?.message || err) })

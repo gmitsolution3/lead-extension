@@ -11,9 +11,17 @@ import {
   enqueueSaveLead,
   getKnownLeadsForQuery,
   importLeads,
+  migrateGenericLeadNames,
 } from './storage';
 import { navigateTabAndScrape, sendStartScrapingWithRetry } from './navigation';
 import { openAndScrapeFacebookPage, closeActiveDetailTab } from './facebookDetailTab';
+import { isGenericFbName } from '@/content/facebookDetail';
+import { prettifySlug } from '@/content/facebookScraper';
+
+// Run one-time generic name migration on startup
+migrateGenericLeadNames(isGenericFbName, prettifySlug).catch((e) => {
+  console.warn('[LeadScraper] Startup generic name migration notice:', e);
+});
 
 export type { Lead, SearchGroup, KnownLeads, ExtractionStatus, ExtractionLimit, PlatformType } from '@/types/lead';
 
@@ -113,7 +121,7 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
   // ── FB_OPEN_AND_SCRAPE: open detail tab in background and scrape ────────
   if (req.type === 'FB_OPEN_AND_SCRAPE' || req.action === 'FB_OPEN_AND_SCRAPE') {
-    openAndScrapeFacebookPage(req.url).then((res) => {
+    openAndScrapeFacebookPage(req.url, req.nameHint).then((res) => {
       sendResponse(res);
     });
     return true;

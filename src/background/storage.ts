@@ -139,7 +139,10 @@ export async function getKnownLeadsForQuery(query: string): Promise<KnownLeads> 
   return { phoneDigits, normalizedNames, websites };
 }
 
-export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): number {
+export function findDuplicateInfo(
+  candidate: Lead,
+  existingLeads: Lead[]
+): { index: number; by?: string } {
   const normName = (candidate.name || '').trim().toLowerCase();
   const candDigits = extractPhoneDigits(candidate.phone || '');
   const normWeb = (candidate.website || '').trim().toLowerCase();
@@ -148,44 +151,50 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
   const cleanCandFb = normalizeUrl(candidate.facebook || '');
   const cleanCandIg = normalizeUrl(candidate.instagram || '');
   const cleanCandLi = normalizeUrl(candidate.linkedin || '');
-  const cleanCandWa = extractPhoneDigits(candidate.whatsapp || '') || normalizeUrl(candidate.whatsapp || '');
+  const cleanCandWa =
+    extractPhoneDigits(candidate.whatsapp || '') ||
+    normalizeUrl(candidate.whatsapp || '');
 
-  return existingLeads.findIndex((l) => {
+  for (let i = 0; i < existingLeads.length; i++) {
+    const l = existingLeads[i];
+
     // a) Phone match: digits length >= 7 and identical (or matching 10-digit national number)
     const exDigits = extractPhoneDigits(l.phone || '');
     if (candDigits.length >= 7 && exDigits.length >= 7) {
-      if (candDigits === exDigits) return true;
+      if (candDigits === exDigits) return { index: i, by: 'phone' };
       if (
         candDigits.length >= 10 &&
         exDigits.length >= 10 &&
         candDigits.slice(-10) === exDigits.slice(-10)
       ) {
-        return true;
+        return { index: i, by: 'phone' };
       }
     }
 
     // b) Facebook match: both have non-empty Facebook URLs (length > 12) and are identical
     const cleanExFb = normalizeUrl(l.facebook || '');
     if (cleanCandFb.length > 12 && cleanExFb.length > 12 && cleanCandFb === cleanExFb) {
-      return true;
+      return { index: i, by: 'facebook' };
     }
 
     // c) Instagram match: both have non-empty Instagram URLs (length > 12) and are identical
     const cleanExIg = normalizeUrl(l.instagram || '');
     if (cleanCandIg.length > 12 && cleanExIg.length > 12 && cleanCandIg === cleanExIg) {
-      return true;
+      return { index: i, by: 'instagram' };
     }
 
     // d) LinkedIn match: both have non-empty LinkedIn URLs (length > 12) and are identical
     const cleanExLi = normalizeUrl(l.linkedin || '');
     if (cleanCandLi.length > 12 && cleanExLi.length > 12 && cleanCandLi === cleanExLi) {
-      return true;
+      return { index: i, by: 'linkedin' };
     }
 
     // e) WhatsApp match: both have non-empty WhatsApp digits (>= 7) or identical URLs
-    const cleanExWa = extractPhoneDigits(l.whatsapp || '') || normalizeUrl(l.whatsapp || '');
+    const cleanExWa =
+      extractPhoneDigits(l.whatsapp || '') ||
+      normalizeUrl(l.whatsapp || '');
     if (cleanCandWa.length >= 7 && cleanExWa.length >= 7 && cleanCandWa === cleanExWa) {
-      return true;
+      return { index: i, by: 'whatsapp' };
     }
 
     const exNormName = (l.name || '').trim().toLowerCase();
@@ -195,42 +204,46 @@ export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): numb
       // Name + Website match: exact normalized name AND normalized website matches (length > 10 / length > 6)
       const exNormWeb = (l.website || '').trim().toLowerCase();
       if (normWeb.length > 10 && exNormWeb.length > 10 && normWeb === exNormWeb) {
-        return true;
+        return { index: i, by: 'website' };
       }
       const cleanExWeb = normalizeUrl(l.website || '');
       if (cleanCandWeb.length > 6 && cleanExWeb.length > 6 && cleanCandWeb === cleanExWeb) {
-        return true;
+        return { index: i, by: 'website' };
       }
 
       // Name + Facebook match
       if (cleanCandFb.length > 12 && cleanExFb.length > 12 && cleanCandFb === cleanExFb) {
-        return true;
+        return { index: i, by: 'facebook' };
       }
 
       // Name + Instagram match
       if (cleanCandIg.length > 12 && cleanExIg.length > 12 && cleanCandIg === cleanExIg) {
-        return true;
+        return { index: i, by: 'instagram' };
       }
 
       // Name + LinkedIn match
       if (cleanCandLi.length > 12 && cleanExLi.length > 12 && cleanCandLi === cleanExLi) {
-        return true;
+        return { index: i, by: 'linkedin' };
       }
 
       // Name + WhatsApp match
       if (cleanCandWa.length >= 7 && cleanExWa.length >= 7 && cleanCandWa === cleanExWa) {
-        return true;
+        return { index: i, by: 'whatsapp' };
       }
 
       // Name + Address match: exact normalized name AND normalized street address matches (length > 15)
       const exNormAddr = (l.address || '').trim().toLowerCase();
       if (normAddr.length > 15 && exNormAddr.length > 15 && normAddr === exNormAddr) {
-        return true;
+        return { index: i, by: 'address' };
       }
     }
+  }
 
-    return false;
-  });
+  return { index: -1 };
+}
+
+export function findDuplicateIndex(candidate: Lead, existingLeads: Lead[]): number {
+  return findDuplicateInfo(candidate, existingLeads).index;
 }
 
 export function isDuplicateLead(candidate: Lead, existingLeads: Lead[]): boolean {
@@ -315,7 +328,8 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
     }
 
     // 4. Duplicate detection and merging strictly within this group
-    const dupIndex = findDuplicateIndex(newLead, group.leads);
+    const dupInfo = findDuplicateInfo(newLead, group.leads);
+    const dupIndex = dupInfo.index;
 
     if (dupIndex !== -1) {
       const existing = group.leads[dupIndex];
@@ -398,10 +412,10 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
           enrichLeadEmail(existing).catch(() => {});
         }
 
-        return { status: 'merged', count: group.leads.length };
+        return { status: 'merged', count: group.leads.length, by: dupInfo.by };
       }
 
-      return { status: 'duplicate', count: group.leads.length };
+      return { status: 'duplicate', count: group.leads.length, by: dupInfo.by };
     }
 
     group.leads.push(newLead);
@@ -506,4 +520,29 @@ export function importLeads(
 
     return { searchGroups: groups, targetGroupId: targetGroup.id };
   });
+}
+
+export async function migrateGenericLeadNames(
+  isGenericFn: (name: string) => boolean,
+  slugFn: (url: string) => string
+): Promise<number> {
+  const groups = await getSearchGroups();
+  let updatedCount = 0;
+  for (const group of groups) {
+    for (const lead of group.leads) {
+      if (lead.source === 'Facebook' || lead.facebook) {
+        if (isGenericFn(lead.name)) {
+          const pretty = slugFn(lead.facebook || '');
+          lead.name = pretty || 'Facebook Page';
+          (lead as unknown as Record<string, unknown>).needsRecheck = true;
+          updatedCount++;
+        }
+      }
+    }
+  }
+  if (updatedCount > 0) {
+    await saveSearchGroups(groups);
+    console.log(`[LeadScraper] Migrated ${updatedCount} leads with generic names.`);
+  }
+  return updatedCount;
 }

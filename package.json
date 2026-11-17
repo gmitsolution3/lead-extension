@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "test": "node --loader ./tests/alias-loader.mjs tests/test_units.mjs && node --loader ./tests/alias-loader.mjs tests/test_20_leads_simulation.mjs && node --loader ./tests/alias-loader.mjs tests/test_dom_simulation.mjs && node --loader ./tests/alias-loader.mjs tests/test_fb_detail.mjs",
+    "test": "node --loader ./tests/alias-loader.mjs tests/test_units.mjs && node --loader ./tests/alias-loader.mjs tests/test_fb_urls.mjs && node --loader ./tests/alias-loader.mjs tests/test_20_leads_simulation.mjs && node --loader ./tests/alias-loader.mjs tests/test_dom_simulation.mjs && node --loader ./tests/alias-loader.mjs tests/test_fb_detail.mjs",
     "lint": "eslint .",
     "preview": "vite preview"
   },

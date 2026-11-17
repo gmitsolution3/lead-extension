@@ -11,6 +11,9 @@ import {
   unwrapFacebookOutboundUrl,
 } from './facebookScraper';
 import {
+  namesMatch,
+} from './domUtils';
+import {
   extractInstagram,
   extractLinkedIn,
   extractWhatsApp,
@@ -23,6 +26,81 @@ export const FB_DEBUG = true;
 // Constant: Keep false to only scrape the main Page URL (no About tab navigation)
 export const FB_ENABLE_ABOUT_FALLBACK = false;
 
+// Constant: Append region to street address if region token not already present
+export const FB_APPEND_REGION_TO_ADDRESS = false;
+
+// ── Generic Names to Reject (Bug 1) ─────────────────────────────────────────
+
+export const GENERIC_FB_NAMES = new Set([
+  'facebook',
+  'facebook business page',
+  'facebook page',
+  'chats',
+  'chat',
+  'messenger',
+  'notifications',
+  'notification',
+  'home',
+  'menu',
+  'watch',
+  'marketplace',
+  'search results',
+  'log in',
+  'login',
+  'log into facebook',
+  'sign up',
+  'create',
+  'stories',
+  'friends',
+  'groups',
+  'gaming',
+  'settings',
+  'privacy',
+  'help',
+  'page',
+  'pages',
+  'posts',
+  'about',
+  'photos',
+  'videos',
+  'reels',
+  'all',
+  'details',
+  'intro',
+  'highlights',
+  'contact info',
+  'services',
+  'links',
+  'featured',
+  'more',
+]);
+
+export function stripFbTitleNoise(s: string): string {
+  let t = (s || '').replace(/\s+/g, ' ').trim();
+  t = t.replace(/^\(\d+\+?\)\s*/, ''); // "(3) " notification counter
+  let prev = '';
+  while (prev !== t) { // repeat: "Name - Home | Facebook"
+    prev = t;
+    t = t
+      .replace(
+        /\s*[|\-\u2013\u2014\u00B7]\s*(?:Facebook|Home|About|Posts|Photos|Videos|Reels|Reviews|Services)\s*$/i,
+        ''
+      )
+      .trim();
+  }
+  return t;
+}
+
+export function isGenericFbName(raw: string): boolean {
+  const t = stripFbTitleNoise(raw).toLowerCase();
+  return !t || GENERIC_FB_NAMES.has(t) || t.length < 2;
+}
+
+export function cleanPageName(raw: string): string {
+  const stripped = stripFbTitleNoise(raw);
+  return isGenericFbName(stripped) ? '' : stripped;
+}
+
 // ── Types ───────────────────────────────────────────────────────────────────
 
 export interface PanelRow {
@@ -34,6 +112,7 @@ export interface PanelRow {
   lat?: number;
   lng?: number;
   nameFallback?: string;
+  mapText?: string;
 }
 
 export interface PanelSection {
@@ -42,9 +121,16 @@ export interface PanelSection {
   rows: PanelRow[];
 }
 
+export interface NameCandidate {
+  source: 'h1' | 'og:title' | 'json' | 'title' | 'aria';
+  value: string;
+}
+
 export interface FbDetailSignals {
   url: string;
   title: string;
+  nameCandidates?: NameCandidate[];
+  nameHint?: string;
   category?: string;
   metas: Record<string, string>;
   anchors: { href: string; text: string; ariaLabel?: string }[];
@@ -52,6 +138,7 @@ export interface FbDetailSignals {
   panelSections?: { title: string; rowCount: number }[];
   panelRows?: PanelRow[];
   panelFound?: boolean;
+  emptyPanel?: boolean;
   jsonBlobs: unknown[];
   aboutHref?: string;
   blocked?: 'login' | 'checkpoint' | 'rate_limit' | 'unavailable';
@@ -61,6 +148,7 @@ export interface FbDetailSignals {
 export interface FbDetailResult {
   ok: boolean;
   panelFound?: boolean;
+  emptyPanel?: boolean;
   lead?: {
     name: string;
     phone: string;
@@ -90,6 +178,12 @@ export interface FbDetailResult {
     lat?: number;
     lng?: number;
     phoneE164?: string;
+    addressCandidatesTried?: {
+      source: string;
+      value: string;
+      passed: boolean;
+      reason?: string;
+    }[];
     [key: string]: unknown;
   };
   reason?:
@@ -101,18 +195,21 @@ export interface FbDetailResult {
     | 'no_content_script'
     | 'timeout'
     | 'panel_not_found'
+    | 'name_not_found'
     | string;
 }
 
 // ── Boosters / Patterns for Content Validation ──────────────────────────────
 
-const COUNTER_WORDS_REGEX =
+export const COUNTER_WORDS_REGEX =
   /\b(?:followers?|likes?|following|talking about|people|reviews?|joined|stars?|rating|posts?)\b/i;
-const COUNTER_WORDS_BN_REGEX = /(?:অনুসারী|লাইক|রিভিউ|যুক্ত|রেটিং)/;
+export const COUNTER_LINE_REGEX =
+  /^\s*[\d.,]+\s*[kKmM]?\s+(?:followers?|likes?|following|talking about|reviews?|posts?)\b/i;
+export const COUNTER_WORDS_BN_REGEX = /(?:অনুসারী|লাইক|রিভিউ|যুক্ত|রেটিং)/;
 
 // Section 5.4: Items that must NEVER be treated as phone or address
 export const RATING_ROW_REGEX =
-  /\b\d+%\s*recommend|not yet rated|\(\s*\d+\s*reviews?\s*\)|\bstars?\b/i;
+  /\b\d+%\s*recommend|not yet rated|\(\s*\d+\s*reviews?\s*\)|\b\d+(?:\.\d+)?\s*stars?\b/i;
 export const PRICE_ROW_REGEX = /^[£$€৳¥]{1,4}$/;
 export const HOURS_ROW_REGEX =
   /^(?:always open|open now|closed now|closed|opens? (?:at|soon)|closes?)/i;
@@ -120,13 +217,10 @@ export const HOURS_TIME_REGEX = /\b\d{1,2}[:.]\d{2}\s?(?:am|pm)?\b/i;
 export const PROFILE_STYLE_REGEX =
   /^(?:lives in\b|from\b|works at\b|studied\b)/i;
 export const DATE_ROW_REGEX = /^\d{4}\b|\b(?:19|20)\d{2}\s+(?:0[1-9]|1[0-2])\d{2}\b/;
+export const STRICT_DATE_REGEX = /^\d{4}[-/. ]\d{1,2}[-/. ]\d{1,2}$/;
 
 // ── Pure URL Variants Generator ─────────────────────────────────────────────
 
-/**
- * Generates candidate URLs for scraping a Facebook Page.
- * Returns the main URL first at index 0.
- */
 export function buildFbDetailUrls(pageUrl: string): string[] {
   if (!pageUrl) return [];
   try {
@@ -139,14 +233,8 @@ export function buildFbDetailUrls(pageUrl: string): string[] {
     }
 
     const parsed = new URL(target);
-    const host = parsed.hostname.toLowerCase();
-    if (!host.includes('facebook.com') && !host.includes('fb.com')) {
-      return [pageUrl];
-    }
+    const baseHost = `${parsed.protocol}//${parsed.host}`;
 
-    const baseHost = 'https://www.facebook.com';
-
-    // Handle profile.php?id=...
     if (parsed.pathname === '/profile.php') {
       const id = parsed.searchParams.get('id');
       if (!id) return [`${baseHost}/profile.php`];
@@ -193,7 +281,7 @@ export function validatePhone(raw: string, adjacentText = ''): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
 
-  // Reject ratings, prices, hours, profile lines
+  // Reject ratings, prices, hours, profile lines, dates
   if (
     RATING_ROW_REGEX.test(trimmed) ||
     PRICE_ROW_REGEX.test(trimmed) ||
@@ -205,17 +293,6 @@ export function validatePhone(raw: string, adjacentText = ''): string | null {
     return null;
   }
 
-  // Reject ratings, prices, hours, profile lines
-  if (
-    RATING_ROW_REGEX.test(trimmed) ||
-    PRICE_ROW_REGEX.test(trimmed) ||
-    HOURS_ROW_REGEX.test(trimmed) ||
-    HOURS_TIME_REGEX.test(trimmed) ||
-    PROFILE_STYLE_REGEX.test(trimmed)
-  ) {
-    return null;
-  }
-
   // Reject if raw or adjacent text contains follower/like/rating counters
   if (
     COUNTER_WORDS_REGEX.test(trimmed) ||
@@ -223,11 +300,6 @@ export function validatePhone(raw: string, adjacentText = ''): string | null {
     COUNTER_WORDS_REGEX.test(adjacentText) ||
     COUNTER_WORDS_BN_REGEX.test(adjacentText)
   ) {
-    return null;
-  }
-
-  // Reject 4-4-4 date-like patterns, e.g. "2024 1112"
-  if (/\b(?:19|20)\d{2}\s+(?:0[1-9]|1[0-2])\d{2}\b/.test(trimmed)) {
     return null;
   }
 
@@ -300,45 +372,20 @@ export function validateWebsite(raw: string): string | null {
     const host = parsed.hostname.toLowerCase();
 
     // If host is l.facebook.com or lm.facebook.com (unwrappable wrapper returned as-is), reject
-    if (host === 'l.facebook.com' || host === 'lm.facebook.com') {
+    if (host.includes('facebook.com') || host.includes('fb.com')) {
       return null;
     }
 
-    // Reject internal Facebook, social domains, and maps
+    // Exclude maps domains: Google Maps, Bing Maps, MSN
     const excludedHosts = [
-      'facebook.com',
-      'fb.com',
-      'fb.me',
-      'messenger.com',
-      'm.me',
-      'instagram.com',
-      'whatsapp.com',
-      'wa.me',
-      'linkedin.com',
-      'twitter.com',
-      'x.com',
-      'youtube.com',
-      'youtu.be',
-      'tiktok.com',
-      'pinterest.com',
-      't.me',
-      'telegram.me',
-      'google.com',
-      'goo.gl',
-      'maps.google.com',
       'bing.com',
       'maps.bing.com',
       'msn.com',
-      'play.google.com',
-      'apple.com',
-      'apps.apple.com',
+      'google.com',
+      'maps.google.com',
+      'goo.gl',
     ];
-
-    if (
-      excludedHosts.some(
-        (ex) => host === ex || host.endsWith('.' + ex)
-      )
-    ) {
+    if (excludedHosts.some((h) => host === h || host.endsWith('.' + h))) {
       return null;
     }
 
@@ -378,6 +425,29 @@ export function validateWebsite(raw: string): string | null {
   }
 }
 
+// Section 7.1: Validator for labelled address rows (from map link or pin icon)
+export function validateStreetAddress(raw: string): string | null {
+  const t = (raw || '')
+    .replace(/^(?:address|location|located in|ঠিকানা)\s*:?\s*/i, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (t.length < 4 || t.length > 300) return null;
+  if (!/\p{L}/u.test(t)) return null; // must contain a letter
+  if (validateEmail(t)) return null;
+  if (/^https?:\/\//i.test(t)) return null;
+  if (/^[+\d\s().-]{7,25}$/.test(t)) return null; // pure phone-like
+  if (
+    COUNTER_LINE_REGEX.test(t) ||
+    RATING_ROW_REGEX.test(t) ||
+    PRICE_ROW_REGEX.test(t) ||
+    HOURS_ROW_REGEX.test(t)
+  ) {
+    return null;
+  }
+  return t;
+}
+
+// Section 7.1: Narrowed validator for unlabelled text / JSON fallback
 export function validateAddress(raw: string, category = ''): string | null {
   if (!raw) return null;
   const trimmed = raw
@@ -387,38 +457,29 @@ export function validateAddress(raw: string, category = ''): string | null {
     .replace(/\s+/g, ' ')
     .trim();
 
-  if (trimmed.length < 6 || trimmed.length > 250) return null;
+  if (trimmed.length < 6 || trimmed.length > 300) return null;
 
-  // Reject if it matches rating, price, hours, or profile-style lines
+  // Reject if it matches rating, price, hours, profile-style lines, or strict full date
   if (
     RATING_ROW_REGEX.test(trimmed) ||
     PRICE_ROW_REGEX.test(trimmed) ||
     HOURS_ROW_REGEX.test(trimmed) ||
     PROFILE_STYLE_REGEX.test(trimmed) ||
-    DATE_ROW_REGEX.test(trimmed)
+    STRICT_DATE_REGEX.test(trimmed)
   ) {
     return null;
   }
 
+  // Must contain letters
   if (!/\p{L}/u.test(trimmed)) {
-    return null;
-  }
-
-  // Reject if it matches rating, price, hours, or profile-style lines
-  if (
-    RATING_ROW_REGEX.test(trimmed) ||
-    PRICE_ROW_REGEX.test(trimmed) ||
-    HOURS_ROW_REGEX.test(trimmed) ||
-    PROFILE_STYLE_REGEX.test(trimmed)
-  ) {
     return null;
   }
 
   // Reject if it equals category
   if (category && trimmed.toLowerCase() === category.toLowerCase()) return null;
 
-  // Reject if contains counters
-  if (COUNTER_WORDS_REGEX.test(trimmed) || COUNTER_WORDS_BN_REGEX.test(trimmed)) {
+  // Reject only when whole string is a counter line
+  if (COUNTER_LINE_REGEX.test(trimmed)) {
     return null;
   }
 
@@ -430,18 +491,37 @@ export function validateAddress(raw: string, category = ''): string | null {
   return trimmed;
 }
 
-export function cleanPageName(raw: string): string {
-  if (!raw) return '';
-  let cleaned = raw.trim();
-
-  cleaned = cleaned
-    .replace(/\s*[|•–—-]\s*Facebook$/i, '')
-    .replace(/\s*[|•–—-]\s*Home$/i, '')
-    .replace(/\s*[|•–—-]\s*About$/i, '')
-    .replace(/\s*[|•–—-]\s*হোম$/i, '')
-    .trim();
-
-  return cleaned;
+// Section 7.2: Map-link parser for Bing Maps and Google Maps
+export function parseMapLink(
+  href: string
+): { text?: string; lat?: number; lng?: number } {
+  try {
+    const raw = href.startsWith('//') ? 'https:' + href : href;
+    const u = new URL(raw);
+    const host = u.hostname.toLowerCase();
+    const isBing = host.endsWith('bing.com') && u.pathname.startsWith('/maps');
+    const isGoogle =
+      /(^|\.)google\.[a-z.]+$/.test(host) &&
+      (u.pathname.startsWith('/maps') || host.startsWith('maps.'));
+    if (!isBing && !isGoogle) return {};
+    const coordRe =
+      /^\s*(-?\d{1,3}(?:\.\d+)?)\s*[,;]\s*(-?\d{1,3}(?:\.\d+)?)\s*$/;
+    const out: { text?: string; lat?: number; lng?: number } = {};
+    const where1 = u.searchParams.get('where1') || '';
+    const m = where1.match(coordRe);
+    if (m) {
+      out.lat = +m[1];
+      out.lng = +m[2];
+    }
+    const nameParam = u.searchParams.get('name') || '';
+    const q = u.searchParams.get('q') || u.searchParams.get('query') || '';
+    out.text = [nameParam, m ? '' : where1, q]
+      .map((s) => s.trim())
+      .find((s) => s && !coordRe.test(s));
+    return out;
+  } catch {
+    return {};
+  }
 }
 
 // ── SVG Icon Path Signature Decoder ─────────────────────────────────────────
@@ -523,6 +603,31 @@ export function cleanSocialUrl(rawUrl: string): string {
   }
 }
 
+// ── Section 6.3: Pick Page Name from Candidates ─────────────────────────────
+
+export function pickName(
+  cands: NameCandidate[] = [],
+  nameHint?: string
+): string {
+  const clean = cands
+    .map((c) => ({ ...c, value: stripFbTitleNoise(c.value) }))
+    .filter((c) => !isGenericFbName(c.value));
+
+  // 1) agreement with the search-card hint wins
+  if (nameHint && !isGenericFbName(nameHint)) {
+    const agree = clean.find((c) => namesMatch(c.value, nameHint));
+    if (agree) return agree.value;
+  }
+  // 2) priority order
+  for (const src of ['h1', 'og:title', 'json', 'aria', 'title'] as const) {
+    const hit = clean.find((c) => c.source === src);
+    if (hit) return hit.value;
+  }
+  // 3) hint
+  if (nameHint && !isGenericFbName(nameHint)) return nameHint;
+  return '';
+}
+
 // ── Strategy P: Locate & Extract Left Panel Sections ────────────────────────
 
 export function extractPanelRows(
@@ -576,38 +681,17 @@ export function extractPanelRows(
     // Check if Messenger row: role="button" with no href
     const isButtonOnly = !rawHref && !!li.querySelector('[role="button"]');
 
-    // Parse lat/lng and nameFallback if Bing Maps link
+    // Parse lat/lng and mapText from map link
     let lat: number | undefined;
     let lng: number | undefined;
-    let nameFallback: string | undefined;
+    let mapText: string | undefined;
 
     if (rawHref && (rawHref.includes('bing.com') || rawHref.includes('google.'))) {
-      try {
-        const u = new URL(
-          rawHref.startsWith('//') ? 'https:' + rawHref : rawHref
-        );
-        const where1 = u.searchParams.get('where1');
-        if (where1) {
-          const [latStr, lngStr] = where1.split(',').map((s) => s.trim());
-          if (latStr && lngStr) {
-            const pLat = parseFloat(latStr);
-            const pLng = parseFloat(lngStr);
-            if (!isNaN(pLat) && !isNaN(pLng)) {
-              lat = pLat;
-              lng = pLng;
-            }
-          }
-        }
-        const nameParam = u.searchParams.get('name');
-        if (nameParam) {
-          nameFallback = nameParam;
-        }
-      } catch {
-        // ignore
-      }
+      const parsedMap = parseMapLink(rawHref);
+      lat = parsedMap.lat;
+      lng = parsedMap.lng;
+      mapText = parsedMap.text;
     }
-
-    if (!text && !rawHref) continue;
 
     rows.push({
       sectionTitle,
@@ -617,7 +701,8 @@ export function extractPanelRows(
       iconSig,
       lat,
       lng,
-      nameFallback,
+      mapText,
+      nameFallback: mapText,
     });
   }
 
@@ -627,7 +712,7 @@ export function extractPanelRows(
 export function findPanelSections(
   root: Document | HTMLElement = document
 ): PanelSection[] {
-  const main =
+  const main: any =
     root.querySelector?.('[role="main"]') ??
     ((root as any).body ? (root as any).body : root);
   if (!main || typeof main.querySelectorAll !== 'function') return [];
@@ -777,54 +862,63 @@ export function extractFromJsonBlobs(blobs: unknown[]): JsonExtractResult {
         const valid = validatePhone(val);
         if (valid) {
           result.phone = valid;
-          result.paths.push(`${path}.${fieldType}`);
+          result.paths.push(`${path}.field_type:${fieldType}`);
         }
-      } else if (fieldType === 'EMAIL' && !result.email) {
-        const val = String(obj.text || obj.value || obj.email || obj.uri || '');
+      }
+
+      if (fieldType === 'EMAIL' && !result.email) {
+        const val = String(obj.text || obj.value || obj.uri || '');
         const valid = validateEmail(val);
         if (valid) {
           result.email = valid;
-          result.paths.push(`${path}.${fieldType}`);
+          result.paths.push(`${path}.field_type:${fieldType}`);
         }
-      } else if (fieldType === 'WEBSITE' && !result.website) {
-        const val = String(obj.text || obj.value || obj.uri || obj.url || '');
+      }
+
+      if (
+        (fieldType === 'WEBSITE' || fieldType === 'LINK') &&
+        !result.website
+      ) {
+        const val = String(obj.text || obj.value || obj.uri || '');
         const valid = validateWebsite(val);
         if (valid) {
           result.website = valid;
-          result.paths.push(`${path}.${fieldType}`);
+          result.paths.push(`${path}.field_type:${fieldType}`);
         }
-      } else if (fieldType === 'ADDRESS' && !result.address) {
-        const val = String(obj.text || obj.value || obj.address || '');
+      }
+
+      if (
+        (fieldType === 'ADDRESS' || fieldType === 'LOCATION') &&
+        !result.address
+      ) {
+        const val = String(
+          obj.text || obj.value || obj.single_line_address || ''
+        );
         const valid = validateAddress(val);
         if (valid) {
           result.address = valid;
-          result.paths.push(`${path}.${fieldType}`);
+          result.paths.push(`${path}.field_type:${fieldType}`);
         }
       }
     }
 
     if (obj.delegate_page && typeof obj.delegate_page === 'object') {
       const dp = obj.delegate_page as Record<string, unknown>;
-      if (dp.id && !result.pageId) result.pageId = String(dp.id);
-      if (dp.category_name && !result.category) {
+      if (!result.pageId && dp.id) result.pageId = String(dp.id);
+      if (!result.category && dp.category_name) {
         result.category = String(dp.category_name);
       }
     }
-    if (obj.page_id && !result.pageId) result.pageId = String(obj.page_id);
-    if (obj.category_name && !result.category) {
-      result.category = String(obj.category_name);
-    }
 
     for (const [key, value] of Object.entries(obj)) {
-      if (!value) continue;
-      if (typeof value === 'string') {
+      if (typeof value === 'string' && value.length > 0 && value.length < 500) {
         const lkey = key.toLowerCase();
         if (
           !result.phone &&
           (lkey === 'phone' ||
-            lkey === 'mobile_phone' ||
+            lkey === 'telephone' ||
             lkey === 'phone_number' ||
-            lkey === 'telephone')
+            lkey === 'mobile')
         ) {
           const v = validatePhone(value);
           if (v) {
@@ -884,7 +978,10 @@ export function extractFromJsonBlobs(blobs: unknown[]): JsonExtractResult {
 /**
  * Pure parser: receives plain signals (no DOM/chrome dependency) and produces FbDetailResult.
  */
-export function parseFbDetail(signals: FbDetailSignals): FbDetailResult {
+export function parseFbDetail(
+  signals: FbDetailSignals,
+  nameHint?: string
+): FbDetailResult {
   if (signals.blocked) {
     return {
       ok: false,
@@ -910,16 +1007,25 @@ export function parseFbDetail(signals: FbDetailSignals): FbDetailResult {
   let pageId: string | undefined;
   let category = signals.category;
   let addressConfidence: string | undefined;
+  const addressCandidatesTried: {
+    source: string;
+    value: string;
+    passed: boolean;
+    reason?: string;
+  }[] = [];
 
-  // Name extraction (from h1 inside [role=main], or og:title)
-  if (signals.title) {
+  // Step 6.3: Pick Page Name from Candidates
+  const effectiveHint = nameHint || signals.nameHint;
+  const picked = pickName(signals.nameCandidates, effectiveHint);
+  if (picked) {
+    name = picked;
+    strategiesUsed['name'] = 'pickName';
+  } else if (signals.title && !isGenericFbName(signals.title)) {
     name = cleanPageName(signals.title);
-  }
-  if (!name && signals.metas?.['og:title']) {
+    strategiesUsed['name'] = 'signals.title';
+  } else if (signals.metas?.['og:title'] && !isGenericFbName(signals.metas['og:title'])) {
     name = cleanPageName(signals.metas['og:title']);
-  }
-  if (!name && signals.metas?.title) {
-    name = cleanPageName(signals.metas.title);
+    strategiesUsed['name'] = 'signals.metas.og:title';
   }
 
   if (signals.metas?.['al:android:url']) {
@@ -928,241 +1034,253 @@ export function parseFbDetail(signals: FbDetailSignals): FbDetailResult {
   }
 
   const panelRows = signals.panelRows || [];
-  const panelFound = Boolean(signals.panelFound || panelRows.length > 0);
 
-  // ── Strategy P: Left-hand Panel Parser (Primary) ──────────────────────────
-  if (panelFound) {
-    const candidatePhoneRows: PanelRow[] = [];
+  // Extract contact details from Panel Rows (Strategy P)
+  if (panelRows.length > 0) {
+    strategiesUsed['panel'] = 'strategy_p';
 
-    for (let i = 0; i < panelRows.length; i++) {
-      const row = panelRows[i];
-      const text = row.text || '';
-      const href = row.href || '';
-      const lowerHref = href.toLowerCase();
+    for (const row of panelRows) {
+      if (row.isButtonOnly) continue;
 
-      // Rule 1: Email
-      if (
-        !email &&
-        (href.startsWith('mailto:') ||
-          validateEmail(href) ||
-          validateEmail(text))
-      ) {
-        const rawMail = href.startsWith('mailto:')
-          ? href.replace(/^mailto:/i, '').split('?')[0].trim()
-          : text;
-        const v = validateEmail(rawMail);
+      const text = row.text;
+      const rawHref = row.href;
+
+      // Email
+      if (!email && (rawHref?.startsWith('mailto:') || validateEmail(text))) {
+        const mail = rawHref ? rawHref.replace(/^mailto:/i, '').split('?')[0] : text;
+        const v = validateEmail(mail);
         if (v) {
           email = v;
-          strategiesUsed.email = 'Strategy P (Panel Email)';
           continue;
         }
       }
 
-      // Rule 2: Instagram
-      if (!instagram && href && lowerHref.includes('instagram.com')) {
-        const ig = extractInstagram(href);
+      // Instagram
+      if (!instagram && rawHref) {
+        const ig = extractInstagram(rawHref);
         if (ig) {
           instagram = cleanSocialUrl(ig);
-          strategiesUsed.instagram = 'Strategy P (Panel Instagram)';
           continue;
         }
       }
 
-      // Rule 3: LinkedIn
-      if (!linkedin && href && lowerHref.includes('linkedin.com')) {
-        const li = extractLinkedIn(href);
+      // LinkedIn
+      if (!linkedin && rawHref) {
+        const li = extractLinkedIn(rawHref);
         if (li) {
           linkedin = cleanSocialUrl(li);
-          strategiesUsed.linkedin = 'Strategy P (Panel LinkedIn)';
           continue;
         }
       }
 
-      // Rule 4: WhatsApp link
-      if (!whatsapp && href && (lowerHref.includes('wa.me') || lowerHref.includes('whatsapp.com'))) {
-        const wa = extractWhatsApp(href);
+      // WhatsApp link
+      if (!whatsapp && rawHref) {
+        const wa = extractWhatsApp(rawHref);
         if (wa) {
           whatsapp = wa;
-          strategiesUsed.whatsapp = 'Strategy P (Panel WhatsApp Link)';
           continue;
         }
       }
 
-      // Rule 5: Address (Bing Maps / Google Maps link)
-      if (
-        !address &&
-        href &&
-        (lowerHref.includes('bing.com/maps') ||
-          lowerHref.includes('maps.bing.com') ||
-          (lowerHref.includes('bing.com') && lowerHref.includes('/maps')) ||
-          lowerHref.includes('maps.google') ||
-          lowerHref.includes('google.com/maps'))
-      ) {
-        const candidateAddr = text || row.nameFallback || '';
-        const v = validateAddress(candidateAddr, category);
-        if (v) {
-          address = v;
-          if (row.lat !== undefined && row.lng !== undefined) {
-            lat = row.lat;
-            lng = row.lng;
-          }
-          strategiesUsed.address = 'Strategy P (Panel Maps Link)';
-          continue;
-        }
-      }
-
-      // Rule 6: External Business Website
-      if (!website && href) {
-        const v = validateWebsite(href);
+      // Website link
+      if (!website && rawHref) {
+        const v = validateWebsite(rawHref);
         if (v) {
           website = v;
-          strategiesUsed.website = 'Strategy P (Panel Links Website)';
           continue;
         }
       }
 
-      // Rule 8: Messenger button row with no href
-      if (row.isButtonOnly) {
-        continue;
-      }
+      // Phone plain text
+      const isWaIcon = row.iconSig && row.iconSig.startsWith('M15.372');
 
-      // Rule 7: Phone or WhatsApp plain text candidate
-      const isRatingOrPriceOrHours =
-        RATING_ROW_REGEX.test(text) ||
-        PRICE_ROW_REGEX.test(text) ||
-        HOURS_ROW_REGEX.test(text) ||
-        HOURS_TIME_REGEX.test(text) ||
-        PROFILE_STYLE_REGEX.test(text);
-
-      if (!isRatingOrPriceOrHours) {
-        const vPhone = validatePhone(text);
-        if (vPhone) {
-          candidatePhoneRows.push(row);
-          continue;
-        }
-      }
-
-      // Rule 9: Region row (map-region iconSig M9.324 or plain text following an address row)
-      if (
-        !region &&
-        !isRatingOrPriceOrHours &&
-        text.length >= 4 &&
-        text.length <= 100
-      ) {
-        const isMapIcon =
-          row.iconSig?.startsWith('M9.324 3.196a3 3 0 0 0-1.648') ||
-          row.iconSig?.startsWith('M12 5.499a4 4 0 1 0 0 8');
-        const prevRowWasAddress = i > 0 && strategiesUsed.address !== undefined;
-
-        if (isMapIcon || prevRowWasAddress) {
-          region = text;
+      const validP = validatePhone(text);
+      if (validP) {
+        if (isWaIcon && !whatsapp) {
+          whatsapp = formatWhatsAppLink(validP);
+        } else if (!phone) {
+          phone = validP;
+        } else if (!whatsapp && phone) {
+          // Second phone row in contact info: if identical, it represents Facebook's WhatsApp/mobile duplicate; if different, it's alternate WA
+          whatsapp = formatWhatsAppLink(validP);
         }
       }
     }
 
-    // Process candidate phone rows (Section 5.5 rules)
-    for (const pr of candidatePhoneRows) {
-      const v = validatePhone(pr.text);
-      if (!v) continue;
 
-      const isWaIcon = pr.iconSig?.startsWith('M15.372 13.247c.27.1');
-      const isPhoneIcon = pr.iconSig?.startsWith('M3.12 1.465a2.5 2.5');
 
-      if (isWaIcon && !whatsapp) {
-        whatsapp = formatWhatsAppLink(v);
-        strategiesUsed.whatsapp = 'Strategy P (WhatsApp Icon)';
-        continue;
+    // Step 7.3: Address extraction in priority order
+    // 1. Map-link row: link text -> map param text
+    const mapLinkRow = panelRows.find(
+      (r) => r.href && (r.href.includes('bing.com') || r.href.includes('google.'))
+    );
+
+    if (mapLinkRow) {
+      let parsedMap: { text?: string; lat?: number; lng?: number } | undefined;
+      if (mapLinkRow.href) {
+        parsedMap = parseMapLink(mapLinkRow.href);
+        if (parsedMap.lat !== undefined && parsedMap.lng !== undefined) {
+          lat = parsedMap.lat;
+          lng = parsedMap.lng;
+        }
       }
 
-      if (isPhoneIcon && !phone) {
-        phone = v;
-        strategiesUsed.phone = 'Strategy P (Phone Icon)';
-        continue;
-      }
-
-      // If no icon disambiguation available
-      if (!phone) {
-        phone = v;
-        strategiesUsed.phone = 'Strategy P (First Phone)';
-      } else if (!whatsapp) {
-        const normExisting = normalizeBDDigits(phone);
-        const normCurrent = normalizeBDDigits(v);
-        if (normExisting === normCurrent) {
-          // Same number: keep single phone and format whatsapp link
-          whatsapp = formatWhatsAppLink(v);
-          strategiesUsed.whatsapp = 'Strategy P (Same-number WhatsApp)';
+      const textVal = mapLinkRow.text;
+      if (textVal) {
+        const v = validateStreetAddress(textVal);
+        if (v) {
+          address = v;
+          addressConfidence = 'map_link';
+          addressCandidatesTried.push({ source: 'link_text', value: textVal, passed: true });
         } else {
-          whatsapp = formatWhatsAppLink(v);
-          strategiesUsed.whatsapp = 'Strategy P (Second Number WhatsApp)';
+          addressCandidatesTried.push({ source: 'link_text', value: textVal, passed: false, reason: 'failed_validation' });
+        }
+      }
+
+      if (!address && parsedMap?.text) {
+        const v = validateStreetAddress(parsedMap.text);
+        if (v) {
+          address = v;
+          addressConfidence = 'map_link';
+          addressCandidatesTried.push({ source: 'map_param', value: parsedMap.text, passed: true });
+        } else {
+          addressCandidatesTried.push({ source: 'map_param', value: parsedMap.text, passed: false, reason: 'failed_validation' });
+        }
+      }
+
+      if (lat === undefined && mapLinkRow.lat !== undefined) {
+        lat = mapLinkRow.lat;
+        lng = mapLinkRow.lng;
+      }
+    }
+
+    // 2. Pin-icon plain-text row
+    if (!address) {
+      const pinRow = panelRows.find(
+        (r) => !r.href && r.iconSig && r.iconSig.startsWith('M12 5.499')
+      );
+      if (pinRow) {
+        const v = validateStreetAddress(pinRow.text);
+        if (v) {
+          address = v;
+          addressConfidence = 'pin_row';
+          addressCandidatesTried.push({ source: 'pin_row', value: pinRow.text, passed: true });
+        } else {
+          addressCandidatesTried.push({ source: 'pin_row', value: pinRow.text, passed: false, reason: 'failed_validation' });
         }
       }
     }
 
-    // If address was missing but a region row was found, fallback to region
+    // 3. Region row
+    const regionRow = panelRows.find(
+      (r) => r.iconSig && r.iconSig.startsWith('M9.324')
+    );
+    if (regionRow) {
+      region = regionRow.text;
+    } else if (mapLinkRow) {
+      const mapIdx = panelRows.indexOf(mapLinkRow);
+      const nextRow = panelRows[mapIdx + 1];
+      if (nextRow && !nextRow.href && !validatePhone(nextRow.text) && !validateEmail(nextRow.text)) {
+        region = nextRow.text;
+      }
+    }
+
+    // 4. Region fallback if no street address
     if (!address && region) {
       address = region;
       addressConfidence = 'region_only';
-      strategiesUsed.address = 'Strategy P (Region Fallback)';
+      addressCandidatesTried.push({ source: 'region_only', value: region, passed: true });
     }
 
-    // Optional phoneE164 format
-    if (phone) {
-      const d = phone.replace(/\D/g, '');
-      if (d.startsWith('880')) {
-        phoneE164 = '+' + d;
-      } else if (d.startsWith('01') && d.length === 11) {
-        phoneE164 = '+880' + d.slice(1);
-      } else if (d.length >= 10) {
-        phoneE164 = '+' + d;
+    // 5. Append region if requested
+    if (address && region && addressConfidence !== 'region_only' && FB_APPEND_REGION_TO_ADDRESS) {
+      const firstToken = region.split(/[,·]/)[0].trim().toLowerCase();
+      if (firstToken && !address.toLowerCase().includes(firstToken)) {
+        address = `${address}, ${region}`;
       }
     }
   }
 
-  // ── Strategy C: Embedded JSON (Fallback for still-empty fields) ───────────
-  if (signals.jsonBlobs && signals.jsonBlobs.length > 0) {
+  // Strategy C: JSON Blobs Fallback if fields are missing
+  if (!phone || !email || !website || !address) {
     const jsonRes = extractFromJsonBlobs(signals.jsonBlobs);
     if (!phone && jsonRes.phone) {
       phone = jsonRes.phone;
-      strategiesUsed.phone = 'Strategy C (JSON)';
+      strategiesUsed['phone'] = 'json';
     }
     if (!email && jsonRes.email) {
       email = jsonRes.email;
-      strategiesUsed.email = 'Strategy C (JSON)';
+      strategiesUsed['email'] = 'json';
     }
     if (!website && jsonRes.website) {
       website = jsonRes.website;
-      strategiesUsed.website = 'Strategy C (JSON)';
+      strategiesUsed['website'] = 'json';
     }
     if (!address && jsonRes.address) {
-      address = jsonRes.address;
-      strategiesUsed.address = 'Strategy C (JSON)';
+      const v = validateStreetAddress(jsonRes.address) || validateAddress(jsonRes.address, category);
+      if (v) {
+        address = v;
+        addressConfidence = 'json';
+        strategiesUsed['address'] = 'json';
+        addressCandidatesTried.push({ source: 'json', value: jsonRes.address, passed: true });
+      }
     }
     if (!pageId && jsonRes.pageId) pageId = jsonRes.pageId;
     if (!category && jsonRes.category) category = jsonRes.category;
   }
 
-  // If panel was NOT found, and no JSON data exists, return panel_not_found
-  if (!panelFound && !phone && !email && !website && !address) {
+  if (phone) {
+    phoneE164 = phone.replace(/[^\d+]/g, '');
+  }
+
+  // Name check: reject if generic or missing
+  if (!name || isGenericFbName(name)) {
     return {
       ok: false,
-      panelFound: false,
-      reason: 'panel_not_found',
-      aboutHref: signals.aboutHref,
+      reason: 'name_not_found',
+      panelFound: signals.panelFound,
+      emptyPanel: signals.emptyPanel,
+      lead: {
+        name: '',
+        phone,
+        email,
+        website,
+        address,
+        whatsapp,
+        instagram,
+        linkedin,
+        region,
+        lat,
+        lng,
+        phoneE164,
+      },
+      debug: {
+        strategiesUsed,
+        panelSections: signals.panelSections,
+        addressConfidence,
+        addressCandidatesTried,
+        region,
+        lat,
+        lng,
+      },
     };
   }
 
+  const isOk = !!signals.panelFound;
+
   return {
-    ok: true,
-    panelFound,
+    ok: isOk,
+    panelFound: signals.panelFound,
+    emptyPanel: signals.emptyPanel,
     lead: {
-      name: name || 'Facebook Business Page',
+      name,
       phone,
       email,
       website,
-      address: address || undefined,
-      whatsapp: whatsapp || undefined,
-      instagram: instagram || undefined,
-      linkedin: linkedin || undefined,
+      address,
+      whatsapp,
+      instagram,
+      linkedin,
       region,
       lat,
       lng,
@@ -1170,29 +1288,28 @@ export function parseFbDetail(signals: FbDetailSignals): FbDetailResult {
     },
     pageId,
     category,
-    aboutHref: signals.aboutHref,
     debug: {
       strategiesUsed,
       panelSections: signals.panelSections,
       panelRowsCount: panelRows.length,
       addressConfidence,
+      addressCandidatesTried,
       region,
       lat,
       lng,
       phoneE164,
     },
+    reason: isOk ? undefined : 'panel_not_found',
   };
 }
 
-// ── DOM Helpers & Collector ─────────────────────────────────────────────────
+// ── DOM Helpers ─────────────────────────────────────────────────────────────
 
-export function isElementVisible(el: Element): boolean {
+function isElementVisible(el: Element): boolean {
   if (typeof (el as any).checkVisibility === 'function') {
     return (el as any).checkVisibility({ checkVisibilityCSS: true });
   }
-  return typeof (el as any).getClientRects === 'function'
-    ? el.getClientRects().length > 0
-    : true;
+  return true;
 }
 
 export function checkBlockStatus(
@@ -1253,6 +1370,7 @@ export function checkBlockStatus(
 /**
  * Polls for Facebook left panel hydration until stable or timeout.
  * Ready when findPanelSections finds >= 1 section with >= 1 row, unchanged for ~1.5 s.
+ * Alternatively ready if name candidate is resolved and DOM signature has been stable for 3 s.
  */
 export async function waitForFbHydration(
   timeoutMs = 20000,
@@ -1261,6 +1379,7 @@ export async function waitForFbHydration(
   const start = Date.now();
   let lastSig = '';
   let stableSince = 0;
+  let nameStableSince = 0;
 
   while (Date.now() - start < timeoutMs && checkActive()) {
     const block = checkBlockStatus();
@@ -1277,6 +1396,18 @@ export async function waitForFbHydration(
       } else if (Date.now() - stableSince >= 1500) {
         return 'ready';
       }
+    } else {
+      // Check if a non-generic name is present (h1 or og:title)
+      const h1 = document.querySelector('[role="main"] h1, h1');
+      const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content');
+      const candName = (h1?.textContent || ogTitle || '').trim();
+      if (candName && !isGenericFbName(candName)) {
+        if (!nameStableSince) {
+          nameStableSince = Date.now();
+        } else if (Date.now() - nameStableSince >= 3000) {
+          return 'ready';
+        }
+      }
     }
 
     await new Promise((r) => setTimeout(r, 500));
@@ -1287,6 +1418,13 @@ export async function waitForFbHydration(
     return 'ready';
   }
 
+  const h1 = document.querySelector('[role="main"] h1, h1');
+  const ogTitle = document.querySelector('meta[property="og:title"]')?.getAttribute('content');
+  const candName = (h1?.textContent || ogTitle || '').trim();
+  if (candName && !isGenericFbName(candName)) {
+    return 'ready';
+  }
+
   return 'panel_not_found';
 }
 
@@ -1294,71 +1432,59 @@ export async function waitForFbHydration(
  * Collects plain signal data from the Facebook DOM.
  */
 export function collectFbDetailSignals(
-  root: Document = document
+  root: Document = document,
+  nameHint?: string
 ): FbDetailSignals {
   const blocked = checkBlockStatus(root) || undefined;
   const url = typeof window !== 'undefined' ? window.location.href : '';
 
-  // Title / Name extraction
-  let title = '';
   const main = root.querySelector<HTMLElement>('[role="main"]');
-  if (main) {
-    const h1 = main.querySelector('h1');
-    if (h1 && isElementVisible(h1)) {
-      title = h1.textContent?.trim() || '';
-    }
-    if (!title) {
-      title = main.getAttribute('aria-label')?.trim() || '';
-    }
-  }
-  if (!title) {
-    title = root.title || '';
-  }
+  const searchRoot = main || (root.body ? root.body : root);
 
-  // Category extraction from profile header line: e.g. "Electronics shop · ££"
-  let category: string | undefined;
-  if (main) {
-    const h1 = main.querySelector('h1');
-    const headerParent = h1?.parentElement?.parentElement || main;
-    const headerElements = Array.from(
-      headerParent.querySelectorAll('span, div')
-    ).filter((el) => !el.querySelector?.('h1'));
-
-    for (const el of headerElements) {
-      let line = (el.textContent || '').trim();
-      if (title && line.startsWith(title)) {
-        line = line.slice(title.length).trim();
+  // 1. h1 candidates
+  const nameCandidates: NameCandidate[] = [];
+  if (typeof searchRoot.querySelectorAll === 'function') {
+    const allH1 = Array.from(searchRoot.querySelectorAll<HTMLElement>('h1'));
+    for (const h1 of allH1) {
+      if (
+        h1.closest?.(
+          '[role="banner"], [role="navigation"], [role="complementary"], [role="dialog"], [role="feed"], [role="article"]'
+        )
+      ) {
+        continue;
       }
-      if (line && line.includes('·')) {
-        const parts = line.split('·').map((p) => p.trim());
-        if (parts[0] && parts[0].length < 50 && !parts[0].includes('\n')) {
-          category = parts[0];
-          break;
+
+      const btn = h1.querySelector?.('[role="button"]');
+      const targetEl = btn || h1;
+      let textVal = '';
+      if (targetEl.childNodes && targetEl.childNodes.length > 0) {
+        for (const child of Array.from(targetEl.childNodes)) {
+          if ((child as Node).nodeType === 3 /* Node.TEXT_NODE */) {
+            const t = (child.textContent || '').trim();
+            if (t) {
+              textVal = t;
+              break;
+            }
+          }
         }
       }
+      if (!textVal) {
+        textVal = (targetEl.textContent || '').trim();
+      }
+
+      if (textVal && !isGenericFbName(textVal)) {
+        nameCandidates.push({ source: 'h1', value: textVal });
+      }
     }
   }
 
-  // Metas
-  const metas: Record<string, string> = {};
-  if (typeof root.querySelectorAll === 'function') {
-    root.querySelectorAll<HTMLMetaElement>('meta[property], meta[name]').forEach((m) => {
-      const key = m.getAttribute('property') || m.getAttribute('name') || '';
-      const content = m.getAttribute('content') || '';
-      if (key && content) metas[key] = content;
-    });
+  // 2. og:title
+  const ogTitle = root.querySelector?.('meta[property="og:title"]')?.getAttribute('content');
+  if (ogTitle && !isGenericFbName(ogTitle)) {
+    nameCandidates.push({ source: 'og:title', value: ogTitle });
   }
 
-  // Panel sections & rows extraction (Strategy P)
-  const sections = findPanelSections(root);
-  const panelSections = sections.map((s) => ({
-    title: s.title,
-    rowCount: s.rows.length,
-  }));
-  const panelRows = sections.flatMap((s) => s.rows);
-  const panelFound = sections.length > 0 && panelRows.length > 0;
-
-  // Embedded JSON Scripts
+  // 3. Embedded JSON Scripts
   const jsonBlobs: unknown[] = [];
   if (typeof root.querySelectorAll === 'function') {
     const scriptTags = Array.from(
@@ -1388,9 +1514,92 @@ export function collectFbDetailSignals(
     }
   }
 
+  // Find JSON Page names
+  function findJsonPageNames(node: unknown, depth = 0) {
+    if (!node || depth > 15 || typeof node !== 'object') return;
+    if (Array.isArray(node)) {
+      for (const item of node) findJsonPageNames(item, depth + 1);
+      return;
+    }
+    const obj = node as Record<string, unknown>;
+    if (
+      (obj.delegate_page || obj.page_id || obj.__typename === 'Page') &&
+      typeof obj.name === 'string'
+    ) {
+      const n = obj.name.trim();
+      if (n && !isGenericFbName(n)) {
+        nameCandidates.push({ source: 'json', value: n });
+      }
+    }
+    for (const val of Object.values(obj)) {
+      if (typeof val === 'object') findJsonPageNames(val, depth + 1);
+    }
+  }
+  for (const blob of jsonBlobs) {
+    findJsonPageNames(blob);
+  }
+
+  // 4. aria candidate: main[aria-label]
+  const ariaLabel = main?.getAttribute?.('aria-label')?.trim();
+  if (ariaLabel && !isGenericFbName(ariaLabel)) {
+    nameCandidates.push({ source: 'aria', value: ariaLabel });
+  }
+
+  // 5. document.title as last candidate
+  const docTitle = root.title || '';
+  if (docTitle) {
+    nameCandidates.push({ source: 'title', value: docTitle });
+  }
+
+  // Category extraction using header associated with candidate h1
+  let category: string | undefined;
+  if (main) {
+    const chosenH1 = main.querySelector('h1');
+    const headerParent = chosenH1?.parentElement?.parentElement || main;
+    const headerElements = Array.from(
+      headerParent.querySelectorAll('span, div')
+    ).filter((el) => !el.querySelector?.('h1'));
+
+    const primaryName = nameCandidates[0]?.value || '';
+    for (const el of headerElements) {
+      let line = (el.textContent || '').trim();
+      if (primaryName && line.startsWith(primaryName)) {
+        line = line.slice(primaryName.length).trim();
+      }
+      if (line && line.includes('·')) {
+        const parts = line.split('·').map((p) => p.trim());
+        if (parts[0] && parts[0].length < 50 && !parts[0].includes('\n')) {
+          category = parts[0];
+          break;
+        }
+      }
+    }
+  }
+
+  // Metas
+  const metas: Record<string, string> = {};
+  if (typeof root.querySelectorAll === 'function') {
+    root.querySelectorAll<HTMLMetaElement>('meta[property], meta[name]').forEach((m) => {
+      const key = m.getAttribute('property') || m.getAttribute('name') || '';
+      const content = m.getAttribute('content') || '';
+      if (key && content) metas[key] = content;
+    });
+  }
+
+  // Strategy P: Left-hand intro panel
+  const sections = findPanelSections(root);
+  const panelSections = sections.map((s) => ({
+    title: s.title,
+    rowCount: s.rows.length,
+  }));
+  const panelRows = sections.flatMap((s) => s.rows);
+  const panelFound = sections.length > 0 && panelRows.length > 0;
+
   return {
     url,
-    title,
+    title: nameCandidates[0]?.value || '',
+    nameCandidates,
+    nameHint,
     category,
     metas,
     anchors: [],
@@ -1419,72 +1628,48 @@ export function maskEmail(email: string): string {
   return '***@' + parts[1];
 }
 
-/**
- * Compact debug dumper that walks only the panel sections and logs rows,
- * href hosts, iconSigs, and classification decisions.
- */
 export function dumpFbRegion(
   root: Document = document,
-  parsedResult?: FbDetailResult
+  result: FbDetailResult
 ): string {
-  const lines: string[] = [];
   const currentUrl = typeof window !== 'undefined' ? window.location.href : '';
-  lines.push(
-    `[LeadScraper][FB][DUMP] url: ${currentUrl} at ${new Date().toISOString()}`
-  );
-
+  const main = root.querySelector('[role="main"]');
   const sections = findPanelSections(root);
-  lines.push(`Panel Sections Found: ${sections.length}`);
 
-  for (const sec of sections) {
-    lines.push(`\n[Section] ${sec.title} (${sec.rows.length} rows):`);
-    for (const r of sec.rows) {
-      let maskedText = r.text;
-      if (validatePhone(r.text)) maskedText = maskPhone(r.text);
-      if (validateEmail(r.text)) maskedText = maskEmail(r.text);
-
-      let hrefHost = '';
-      if (r.href) {
-        try {
-          hrefHost = new URL(
-            r.href.startsWith('//') ? 'https:' + r.href : r.href
-          ).hostname;
-        } catch {
-          hrefHost = r.href.slice(0, 30);
+  const dumpObj = {
+    url: currentUrl,
+    panelFound: result.panelFound,
+    sections: sections.map((s) => ({
+      title: s.title,
+      rows: s.rows.map((r) => ({
+        text: r.text,
+        href: r.href,
+        iconSig: r.iconSig,
+        lat: r.lat,
+        lng: r.lng,
+      })),
+    })),
+    lead: result.lead
+      ? {
+          name: result.lead.name,
+          phone: maskPhone(result.lead.phone),
+          email: maskEmail(result.lead.email),
+          website: result.lead.website,
+          address: result.lead.address,
+          whatsapp: result.lead.whatsapp,
+          instagram: result.lead.instagram,
+          linkedin: result.lead.linkedin,
+          region: result.lead.region,
+          lat: result.lead.lat,
+          lng: result.lead.lng,
         }
-      }
+      : null,
+    debug: result.debug,
+    reason: result.reason,
+    mainHtmlSnippet: main ? (main as any).outerHTML?.slice(0, 5000) : '',
+  };
 
-      lines.push(
-        `  • text: "${maskedText.slice(0, 50)}" | host: ${hrefHost || 'none'} | iconSig: ${
-          r.iconSig || 'none'
-        }`
-      );
-    }
-  }
-
-  if (parsedResult) {
-    lines.push('\n--- Lead Extraction Summary ---');
-    lines.push(`ok: ${parsedResult.ok}, panelFound: ${parsedResult.panelFound}`);
-    if (parsedResult.lead) {
-      lines.push(
-        `name: ${parsedResult.lead.name}, phone: ${maskPhone(
-          parsedResult.lead.phone
-        )}, email: ${maskEmail(parsedResult.lead.email)}, website: ${
-          parsedResult.lead.website
-        }, address: ${parsedResult.lead.address || ''}, whatsapp: ${
-          parsedResult.lead.whatsapp || ''
-        }, instagram: ${parsedResult.lead.instagram || ''}`
-      );
-    }
-    if (parsedResult.debug?.strategiesUsed) {
-      lines.push(
-        `strategies: ${JSON.stringify(parsedResult.debug.strategiesUsed)}`
-      );
-    }
-  }
-
-  const dumpStr = lines.join('\n');
-  console.log(dumpStr);
+  const dumpStr = JSON.stringify(dumpObj, null, 2);
 
   try {
     if (typeof chrome !== 'undefined' && chrome.storage?.local) {
@@ -1510,18 +1695,15 @@ export function dumpFbRegion(
 /**
  * Main coordinator function called when content script receives SCRAPE_FB_DETAIL.
  */
-export async function scrapeFbDetailPage(): Promise<FbDetailResult> {
+export async function scrapeFbDetailPage(nameHint?: string): Promise<FbDetailResult> {
   const hydrationStatus = await waitForFbHydration();
   if (hydrationStatus === 'blocked') {
     const blockReason = checkBlockStatus() || 'login';
     return { ok: false, reason: blockReason, panelFound: false };
   }
-  if (hydrationStatus === 'panel_not_found') {
-    return { ok: false, reason: 'panel_not_found', panelFound: false };
-  }
 
-  const signals = collectFbDetailSignals();
-  const result = parseFbDetail(signals);
+  const signals = collectFbDetailSignals(document, nameHint);
+  const result = parseFbDetail(signals, nameHint);
 
   if (FB_DEBUG) {
     dumpFbRegion(document, result);
