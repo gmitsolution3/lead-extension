@@ -1,5 +1,5 @@
 {
-  "name": "extension",
+  "name": "gm-lead-generator-extension",
   "private": true,
   "version": "0.0.0",
   "type": "module",

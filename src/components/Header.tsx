@@ -1,4 +1,4 @@
-import { Target } from 'lucide-react';
+// Header component with real logo, status and platform badge
 
 interface HeaderProps {
   platform: string;
@@ -12,14 +12,16 @@ export function Header({ platform, platformColor, backendConnected }: HeaderProp
   return (
     <div className="px-5 pt-3.5 pb-3 border-b border-border bg-card/90 backdrop-blur-xs">
       <div className="flex items-center justify-between">
-        {/* Left: Crisp branding with botanical icon badge, title and backend status indicator */}
+        {/* Left: Crisp branding with official logo, title and backend status indicator */}
         <div className="flex items-center gap-2.5">
-          <div className="h-8 w-8 rounded-xl bg-botanical-50 border border-botanical-200/80 flex items-center justify-center text-botanical shadow-2xs">
-            <Target className="h-4 w-4 text-botanical-700" />
-          </div>
+          <img
+            src="/app-icon-256x256.png"
+            alt="GM Lead Generator"
+            className="h-8 w-8 rounded-xl object-contain shadow-2xs border border-botanical-200/80"
+          />
           <div className="flex flex-col">
             <h1 className="text-sm font-semibold tracking-tight text-foreground leading-tight">
-              Lead Scraper
+              GM Lead Generator
             </h1>
             <div className="flex items-center gap-1.5 mt-0.5" title={backendConnected === true ? 'Server is online' : 'Server is offline'}>
               <span
