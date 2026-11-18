@@ -45,23 +45,23 @@ export function WhatsAppPitchModal({ lead, isOpen, onClose }: WhatsAppPitchModal
   return (
     <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
       <Dialog.Portal>
-        <Dialog.Backdrop className="fixed inset-0 z-60 bg-black/80 backdrop-blur-xs animate-in fade-in" />
-        <Dialog.Popup className="fixed left-1/2 top-1/2 z-60 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5">
+        <Dialog.Backdrop className="fixed inset-0 z-60 bg-espresso/60 backdrop-blur-xs animate-in fade-in" />
+        <Dialog.Popup className="fixed left-1/2 top-1/2 z-60 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-card border border-border p-5 text-foreground shadow-paper-xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5">
           {/* Header */}
           <div className="flex items-start justify-between gap-3">
             <div className="flex flex-col gap-1 min-w-0 flex-1">
               <div className="flex items-center gap-1.5">
                 <WhatsAppIcon className="h-4 w-4 text-[#25D366] shrink-0" />
-                <Dialog.Title className="text-sm font-semibold text-zinc-100">
+                <Dialog.Title className="text-sm font-semibold text-foreground">
                   WhatsApp Outreach Pitch
                 </Dialog.Title>
               </div>
               <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs text-zinc-300 font-medium truncate max-w-[180px]">
+                <span className="text-xs text-foreground font-medium truncate max-w-[180px]">
                   {lead.name}
                 </span>
                 {sanitizedPhone && (
-                  <span className="text-[10px] text-zinc-400 font-mono px-1.5 py-0.5 rounded bg-surface-alt border border-border/60">
+                  <span className="text-[10px] text-muted-foreground font-mono px-1.5 py-0.5 rounded bg-secondary border border-border">
                     +{sanitizedPhone}
                   </span>
                 )}
@@ -72,7 +72,7 @@ export function WhatsAppPitchModal({ lead, isOpen, onClose }: WhatsAppPitchModal
             </div>
             <Dialog.Close
               onClick={onClose}
-              className="rounded-lg p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer shrink-0 focus:outline-none"
+              className="rounded-lg p-1.5 text-muted-foreground hover:text-foreground hover:bg-secondary transition cursor-pointer shrink-0 focus:outline-none"
               aria-label="Close"
             >
               <X className="h-4 w-4" />
@@ -81,14 +81,14 @@ export function WhatsAppPitchModal({ lead, isOpen, onClose }: WhatsAppPitchModal
 
           {/* Message Area */}
           <div className="flex flex-col gap-1.5">
-            <label className="text-[11px] font-medium text-zinc-400">
+            <label className="text-[11px] font-medium text-muted-foreground">
               Pitch Copy
             </label>
             <textarea
               rows={4}
               value={pitchText}
               onChange={(e) => setPitchText(e.target.value)}
-              className="w-full rounded-xl bg-input border border-border/80 p-3 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-[#25D366]/60 focus:ring-1 focus:ring-[#25D366]/30 resize-none font-sans leading-relaxed"
+              className="w-full rounded-xl bg-card border border-border p-3 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-[#25D366]/60 focus:ring-1 focus:ring-[#25D366]/30 resize-none font-sans leading-relaxed shadow-2xs"
               placeholder="Type outreach pitch message..."
             />
           </div>
@@ -98,7 +98,7 @@ export function WhatsAppPitchModal({ lead, isOpen, onClose }: WhatsAppPitchModal
             <button
               type="button"
               onClick={onClose}
-              className="flex-1 h-9 rounded-xl bg-surface-alt hover:bg-zinc-800 border border-border/60 text-zinc-300 text-xs font-medium transition cursor-pointer"
+              className="flex-1 h-9 rounded-xl bg-secondary hover:bg-secondary/80 border border-border text-secondary-foreground text-xs font-medium transition cursor-pointer shadow-2xs"
             >
               Cancel
             </button>

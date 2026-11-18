@@ -1,4 +1,4 @@
-import { Phone, Mail, Globe, MapPin, ChevronRight, Trash2 } from 'lucide-react';
+import { Phone, Mail, Globe, MapPin, ChevronRight, Trash2, FileText } from 'lucide-react';
 import type { Lead } from '@/types/lead';
 
 interface LeadCardProps {
@@ -49,14 +49,14 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
   return (
     <div
       onClick={onClick}
-      className={`rounded-xl border p-3.5 text-sm flex flex-col gap-2 transition-all duration-150 cursor-pointer hover:border-brand/50 hover:bg-surface-hover hover:scale-[1.01] active:scale-[0.99] group ${
+      className={`rounded-xl border p-3.5 text-sm flex flex-col gap-2 transition-all duration-150 cursor-pointer shadow-paper group hover:bg-paper-dark/60 hover:scale-[1.01] active:scale-[0.99] ${
         noWebsite
-          ? 'bg-surface border-brand/30'
-          : 'bg-surface border-zinc-800/60'
+          ? 'bg-card border-terracotta/40 hover:border-terracotta/70'
+          : 'bg-card border-border hover:border-primary/50'
       }`}
     >
       <div className="flex items-center justify-between gap-2">
-        <div className="font-semibold text-zinc-100 text-sm leading-tight group-hover:text-white transition truncate">
+        <div className="font-semibold text-foreground text-sm leading-tight group-hover:text-botanical-800 transition truncate">
           {lead.name}
         </div>
         <div className="flex items-center gap-1 shrink-0">
@@ -67,13 +67,13 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
                 e.stopPropagation();
                 onDelete(lead.id);
               }}
-              className="p-1 rounded-md text-zinc-500 hover:text-rose-400 hover:bg-rose-500/10 transition-colors duration-150"
+              className="p-1 rounded-md text-muted-foreground hover:text-terracotta hover:bg-terracotta-50 transition-colors duration-150 cursor-pointer"
               title="Delete lead"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
           )}
-          <div className="flex items-center gap-0.5 text-[10px] text-zinc-500 group-hover:text-brand font-medium transition">
+          <div className="flex items-center gap-0.5 text-[10px] text-muted-foreground group-hover:text-primary font-medium transition">
             <span>View details</span>
             <ChevronRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
           </div>
@@ -82,28 +82,28 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
 
       <div className="flex flex-col gap-1.5 pt-0.5">
         {lead.phone && (
-          <div className="flex items-center gap-2 text-xs text-zinc-400">
-            <Phone className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+          <div className="flex items-center gap-2 text-xs text-muted-foreground">
+            <Phone className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span>{lead.phone}</span>
           </div>
         )}
 
         {lead.email && (
-          <div className="flex items-center gap-2 text-xs text-amber-300/90 truncate bg-amber-500/10 border border-amber-500/20 px-2.5 py-1 rounded-lg">
-            <Mail className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          <div className="flex items-center gap-2 text-xs text-botanical-800 truncate bg-sage-100 border border-sage-300 px-2.5 py-1 rounded-lg">
+            <Mail className="h-3.5 w-3.5 shrink-0 text-botanical-700" />
             <span className="truncate font-medium">{lead.email}</span>
           </div>
         )}
 
         {lead.website ? (
-          <div className="flex items-center gap-2 text-xs text-zinc-300 truncate">
-            <Globe className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+          <div className="flex items-center gap-2 text-xs text-foreground/85 truncate">
+            <Globe className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">{lead.website.replace(/^https?:\/\//, '')}</span>
           </div>
         ) : (
           <div className="flex items-center gap-2 text-xs pt-0.5">
-            <Globe className="h-3.5 w-3.5 shrink-0 text-brand/70" />
-            <span className="text-brand bg-brand/10 border border-brand/20 px-2 py-0.5 rounded-md text-[11px] font-medium">
+            <Globe className="h-3.5 w-3.5 shrink-0 text-terracotta" />
+            <span className="text-terracotta-800 bg-terracotta-50 border border-terracotta-200 px-2 py-0.5 rounded-md text-[11px] font-semibold">
               No website — potential client
             </span>
           </div>
@@ -114,7 +114,7 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
           <div className="flex items-center gap-1.5 pt-0.5">
             {lead.facebook && (
               <span
-                className="flex items-center justify-center h-5 w-5 rounded-md bg-blue-500/10 border border-blue-500/25 text-blue-400"
+                className="flex items-center justify-center h-5 w-5 rounded-md bg-[#1877f2]/10 border border-[#1877f2]/30 text-[#1877f2]"
                 title={`Facebook: ${lead.facebook}`}
               >
                 <FacebookIcon className="h-3 w-3" />
@@ -122,7 +122,7 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
             )}
             {lead.instagram && (
               <span
-                className="flex items-center justify-center h-5 w-5 rounded-md bg-pink-500/10 border border-pink-500/25 text-pink-400"
+                className="flex items-center justify-center h-5 w-5 rounded-md bg-[#e1306c]/10 border border-[#e1306c]/30 text-[#e1306c]"
                 title={`Instagram: ${lead.instagram}`}
               >
                 <InstagramIcon className="h-3 w-3" />
@@ -130,7 +130,7 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
             )}
             {lead.linkedin && (
               <span
-                className="flex items-center justify-center h-5 w-5 rounded-md bg-sky-500/10 border border-sky-500/25 text-sky-400"
+                className="flex items-center justify-center h-5 w-5 rounded-md bg-[#0a66c2]/10 border border-[#0a66c2]/30 text-[#0a66c2]"
                 title={`LinkedIn: ${lead.linkedin}`}
               >
                 <LinkedInIcon className="h-3 w-3" />
@@ -138,7 +138,7 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
             )}
             {lead.whatsapp && (
               <span
-                className="flex items-center justify-center h-5 w-5 rounded-md bg-emerald-500/10 border border-emerald-500/25 text-emerald-400"
+                className="flex items-center justify-center h-5 w-5 rounded-md bg-[#25D366]/10 border border-[#25D366]/30 text-[#25D366]"
                 title={`WhatsApp: ${lead.whatsapp}`}
               >
                 <WhatsAppIcon className="h-3 w-3" />
@@ -148,9 +148,18 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
         )}
 
         {lead.address && (
-          <div className="flex items-center gap-2 text-xs text-zinc-400 truncate">
-            <MapPin className="h-3.5 w-3.5 shrink-0 text-zinc-500" />
+          <div className="flex items-center gap-2 text-xs text-muted-foreground truncate">
+            <MapPin className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <span className="truncate">{lead.address}</span>
+          </div>
+        )}
+
+        {lead.remark && (
+          <div className="flex items-center gap-1.5 text-xs text-botanical-800 bg-secondary/80 border border-border px-2.5 py-1 rounded-lg">
+            <FileText className="h-3.5 w-3.5 shrink-0 text-botanical-700" />
+            <span className="truncate font-normal">
+              <span className="font-semibold text-botanical-900">Remark:</span> {lead.remark}
+            </span>
           </div>
         )}
       </div>

@@ -6,6 +6,7 @@ import {
   clearLeads,
   deleteLead,
   deleteSearchGroup,
+  updateLeadRemark,
   getExtractionStatus,
   setExtractionStatus,
   enqueueSaveLead,
@@ -144,6 +145,14 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
   // ── DELETE_LEAD ────────────────────────────────────────────────────────────
   if (req.type === 'DELETE_LEAD') {
     deleteLead(req.groupId, req.leadId).then((searchGroups) => {
+      sendResponse({ status: 'ok', searchGroups });
+    });
+    return true;
+  }
+
+  // ── UPDATE_LEAD_REMARK ─────────────────────────────────────────────────────
+  if (req.type === 'UPDATE_LEAD_REMARK') {
+    updateLeadRemark(req.groupId, req.leadId, req.remark).then((searchGroups) => {
       sendResponse({ status: 'ok', searchGroups });
     });
     return true;

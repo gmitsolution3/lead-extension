@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Dialog } from '@base-ui/react';
-import { X, Phone, Mail, Globe, MapPin, Copy, Check, ExternalLink, Sparkles, MessageSquare } from 'lucide-react';
+import { X, Phone, Mail, Globe, MapPin, Copy, Check, ExternalLink, Sparkles, MessageSquare, FileText } from 'lucide-react';
 import type { Lead } from '@/types/lead';
 import { WhatsAppPitchModal } from './WhatsAppPitchModal';
 
@@ -8,6 +8,7 @@ interface LeadDetailModalProps {
   lead: Lead | null;
   isOpen: boolean;
   onClose: () => void;
+  onUpdateRemark?: (leadId: string, remark: string) => void;
 }
 
 interface CopyFieldRowProps {
@@ -100,18 +101,18 @@ function CopyFieldRow({ icon: Icon, label, value, isUrl }: CopyFieldRowProps) {
   return (
     <div
       onClick={handleCopy}
-      className="bg-surface-alt border border-border/60 rounded-xl p-3 flex items-center justify-between group cursor-pointer hover:border-brand/40 hover:bg-surface-hover transition duration-150 gap-3"
+      className="bg-card border border-border rounded-xl p-3 flex items-center justify-between group cursor-pointer hover:border-primary/50 hover:bg-paper-dark/60 transition duration-150 gap-3 shadow-2xs"
       title="Click to copy"
     >
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
-        <div className="h-8 w-8 rounded-lg bg-zinc-900 border border-border/60 flex items-center justify-center shrink-0 text-zinc-400 group-hover:text-brand group-hover:border-brand/40 transition">
+        <div className="h-8 w-8 rounded-lg bg-secondary border border-border flex items-center justify-center shrink-0 text-muted-foreground group-hover:text-primary group-hover:border-primary/40 transition">
           <Icon className="h-4 w-4" />
         </div>
         <div className="flex flex-col min-w-0 flex-1">
-          <span className="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider">
+          <span className="text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
             {label}
           </span>
-          <span className="text-xs text-zinc-200 font-medium truncate" title={value}>
+          <span className="text-xs text-foreground font-medium truncate" title={value}>
             {value}
           </span>
         </div>
@@ -123,19 +124,19 @@ function CopyFieldRow({ icon: Icon, label, value, isUrl }: CopyFieldRowProps) {
             type="button"
             onClick={handleOpenUrl}
             title="Open website in new tab"
-            className="p-1.5 rounded-lg text-zinc-400 hover:text-brand hover:bg-zinc-800 transition"
+            className="p-1.5 rounded-lg text-muted-foreground hover:text-primary hover:bg-secondary transition cursor-pointer"
           >
             <ExternalLink className="h-3.5 w-3.5" />
           </button>
         )}
 
         {copied ? (
-          <div className="flex items-center gap-1 bg-brand/10 border border-brand/20 px-2 py-1 rounded-md text-brand">
-            <Check className="h-3 w-3 text-brand" />
-            <span className="text-[10px] font-medium text-brand">Copied!</span>
+          <div className="flex items-center gap-1 bg-sage-100 border border-sage-300 px-2 py-1 rounded-md text-botanical-800">
+            <Check className="h-3 w-3 text-botanical-700" />
+            <span className="text-[10px] font-semibold text-botanical-800">Copied!</span>
           </div>
         ) : (
-          <div className="flex items-center gap-1 px-1.5 py-1 text-[10px] text-zinc-500 group-hover:text-brand font-medium transition">
+          <div className="flex items-center gap-1 px-1.5 py-1 text-[10px] text-muted-foreground group-hover:text-primary font-medium transition">
             <Copy className="h-3 w-3" />
             <span>Click to copy</span>
           </div>
@@ -145,9 +146,28 @@ function CopyFieldRow({ icon: Icon, label, value, isUrl }: CopyFieldRowProps) {
   );
 }
 
-export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps) {
+export function LeadDetailModal({
+  lead,
+  isOpen,
+  onClose,
+  onUpdateRemark,
+}: LeadDetailModalProps) {
   const sanitizedPhone = (lead?.whatsapp || lead?.phone || '').replace(/\D/g, '');
   const [isPitchModalOpen, setIsPitchModalOpen] = useState(false);
+  const [remarkText, setRemarkText] = useState(lead?.remark || '');
+  const [isRemarkSaved, setIsRemarkSaved] = useState(false);
+
+  useEffect(() => {
+    setRemarkText(lead?.remark || '');
+    setIsRemarkSaved(false);
+  }, [lead?.id, lead?.remark]);
+
+  const handleSaveRemark = () => {
+    if (!lead) return;
+    onUpdateRemark?.(lead.id, remarkText);
+    setIsRemarkSaved(true);
+    setTimeout(() => setIsRemarkSaved(false), 2000);
+  };
 
   if (!lead) return null;
 
@@ -155,19 +175,19 @@ export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps)
     <>
       <Dialog.Root open={isOpen} onOpenChange={(open) => !open && onClose()}>
         <Dialog.Portal>
-          <Dialog.Backdrop className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs animate-in fade-in" />
-          <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-surface border border-border p-5 text-zinc-100 shadow-2xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5 max-h-[90vh] overflow-y-auto">
+          <Dialog.Backdrop className="fixed inset-0 z-50 bg-espresso/50 backdrop-blur-xs animate-in fade-in" />
+          <Dialog.Popup className="fixed left-1/2 top-1/2 z-50 w-[380px] -translate-x-1/2 -translate-y-1/2 rounded-2xl bg-card border border-border p-5 text-foreground shadow-paper-xl animate-in fade-in zoom-in-95 outline-none flex flex-col gap-3.5 max-h-[90vh] overflow-y-auto">
             {/* Header */}
             <div className="flex items-start justify-between gap-3">
               <div className="flex flex-col gap-1 min-w-0 flex-1">
                 {lead.source && (
                   <div className="flex items-center">
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-zinc-800/90 text-zinc-300 border border-zinc-700/60 uppercase tracking-wide">
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-secondary text-secondary-foreground border border-border uppercase tracking-wide">
                       {lead.source}
                     </span>
                   </div>
                 )}
-                <Dialog.Title className="text-base font-semibold text-zinc-100 leading-snug break-words">
+                <Dialog.Title className="text-base font-semibold text-foreground leading-snug break-words">
                   {lead.name}
                 </Dialog.Title>
                 <Dialog.Description className="sr-only">
@@ -176,7 +196,7 @@ export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps)
               </div>
               <Dialog.Close
                 onClick={onClose}
-                className="rounded-lg p-1.5 text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition cursor-pointer shrink-0 focus:outline-none"
+                className="rounded-lg p-1.5 text-muted-foreground hover:text-foreground hover:bg-secondary transition cursor-pointer shrink-0 focus:outline-none"
                 aria-label="Close"
               >
                 <X className="h-4 w-4" />
@@ -185,52 +205,81 @@ export function LeadDetailModal({ lead, isOpen, onClose }: LeadDetailModalProps)
 
             {/* Opportunity Banner if !lead.website */}
             {!lead.website && (
-              <div className="bg-brand/10 border border-brand/25 text-brand rounded-xl p-3 text-xs flex items-center gap-2">
-                <Sparkles className="h-4 w-4 shrink-0 text-brand" />
+              <div className="bg-terracotta-50 border border-terracotta-200 text-terracotta-800 rounded-xl p-3 text-xs flex items-center gap-2 font-medium shadow-2xs">
+                <Sparkles className="h-4 w-4 shrink-0 text-terracotta" />
                 <span>No website detected. High-conversion prospect for web development and outreach!</span>
               </div>
             )}
+
+            {/* Remark / Notes Section */}
+            <div className="bg-secondary/60 border border-border rounded-xl p-3 flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-1.5 text-[10px] font-semibold text-muted-foreground uppercase tracking-wider">
+                  <FileText className="h-3.5 w-3.5 text-botanical-700" />
+                  <span>Remark / Note</span>
+                </div>
+                {isRemarkSaved && (
+                  <span className="text-[10px] text-emerald-700 font-semibold">Saved</span>
+                )}
+              </div>
+              <textarea
+                value={remarkText}
+                onChange={(e) => setRemarkText(e.target.value)}
+                placeholder="Write a remark beside this lead..."
+                rows={2}
+                className="w-full bg-card border border-border rounded-lg p-2 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary/30 resize-none shadow-2xs"
+              />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={handleSaveRemark}
+                  className="px-2.5 py-1 rounded-md bg-primary text-primary-foreground font-semibold text-[11px] hover:bg-botanical-800 transition cursor-pointer shadow-xs"
+                >
+                  Save Remark
+                </button>
+              </div>
+            </div>
 
             {/* Create WhatsApp Pitch Action Button */}
             {sanitizedPhone.length >= 7 && (
               <button
                 type="button"
                 onClick={() => setIsPitchModalOpen(true)}
-                className="w-full h-10 rounded-xl bg-surface-alt hover:bg-zinc-800 border border-emerald-500/30 text-emerald-400 hover:text-emerald-300 font-medium text-xs flex items-center justify-center gap-2 transition-all duration-150 shadow-xs cursor-pointer"
+                className="w-full h-10 rounded-xl bg-card hover:bg-secondary border border-emerald-600/30 text-emerald-800 font-semibold text-xs flex items-center justify-center gap-2 transition-all duration-150 shadow-2xs cursor-pointer"
               >
                 <MessageSquare className="h-4 w-4 text-[#25D366]" />
                 <span>Create WhatsApp Pitch</span>
               </button>
             )}
 
-          {/* Contact Fields */}
-          <div className="flex flex-col gap-2">
-            <CopyFieldRow icon={Phone} label="Phone" value={lead.phone} />
-            <CopyFieldRow icon={Mail} label="Email" value={lead.email} />
-            <CopyFieldRow icon={Globe} label="Website" value={lead.website} isUrl />
-            {lead.facebook && (
-              <CopyFieldRow icon={FacebookIcon} label="Facebook" value={lead.facebook} isUrl />
-            )}
-            {lead.instagram && (
-              <CopyFieldRow icon={InstagramIcon} label="Instagram" value={lead.instagram} isUrl />
-            )}
-            {lead.linkedin && (
-              <CopyFieldRow icon={LinkedInIcon} label="LinkedIn" value={lead.linkedin} isUrl />
-            )}
-            {lead.whatsapp && (
-              <CopyFieldRow icon={WhatsAppIcon} label="WhatsApp" value={lead.whatsapp} isUrl />
-            )}
-            <CopyFieldRow icon={MapPin} label="Address" value={lead.address} />
-          </div>
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+            {/* Contact Fields */}
+            <div className="flex flex-col gap-2">
+              <CopyFieldRow icon={Phone} label="Phone" value={lead.phone} />
+              <CopyFieldRow icon={Mail} label="Email" value={lead.email} />
+              <CopyFieldRow icon={Globe} label="Website" value={lead.website} isUrl />
+              {lead.facebook && (
+                <CopyFieldRow icon={FacebookIcon} label="Facebook" value={lead.facebook} isUrl />
+              )}
+              {lead.instagram && (
+                <CopyFieldRow icon={InstagramIcon} label="Instagram" value={lead.instagram} isUrl />
+              )}
+              {lead.linkedin && (
+                <CopyFieldRow icon={LinkedInIcon} label="LinkedIn" value={lead.linkedin} isUrl />
+              )}
+              {lead.whatsapp && (
+                <CopyFieldRow icon={WhatsAppIcon} label="WhatsApp" value={lead.whatsapp} isUrl />
+              )}
+              <CopyFieldRow icon={MapPin} label="Address" value={lead.address} />
+            </div>
+          </Dialog.Popup>
+        </Dialog.Portal>
+      </Dialog.Root>
 
-    <WhatsAppPitchModal
-      lead={lead}
-      isOpen={isPitchModalOpen}
-      onClose={() => setIsPitchModalOpen(false)}
-    />
-  </>
+      <WhatsAppPitchModal
+        lead={lead}
+        isOpen={isPitchModalOpen}
+        onClose={() => setIsPitchModalOpen(false)}
+      />
+    </>
   );
 }

@@ -11,6 +11,7 @@ export interface Lead {
   linkedin?: string;
   whatsapp?: string;
   searchQuery?: string;
+  remark?: string;
 }
 
 export interface SearchGroup {

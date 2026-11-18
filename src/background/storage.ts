@@ -9,6 +9,16 @@ import {
   isAnySocialProfile,
 } from '@/lib/url';
 import { enrichLeadEmail } from './enrichment';
+import {
+  apiGetSearchGroups,
+  apiSaveLead,
+  apiUpdateLeadRemark,
+  apiGetKnownLeads,
+  apiDeleteLead,
+  apiDeleteSearchGroup,
+  apiClearAll,
+  apiImportLeads,
+} from '@/lib/api';
 
 export let saveQueue: Promise<any> = Promise.resolve();
 
@@ -18,8 +28,13 @@ export function enqueueTask<T>(task: () => Promise<T>): Promise<T> {
   return nextPromise;
 }
 
-export const getSearchGroups = (): Promise<SearchGroup[]> =>
+// ── Local Storage Helpers (Fallback & Cache) ─────────────────────────────────
+export const getSearchGroupsLocally = (): Promise<SearchGroup[]> =>
   new Promise((resolve) => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      resolve([]);
+      return;
+    }
     chrome.storage.local.get(['searchGroups', 'leads'], async (d) => {
       let groups = (d.searchGroups as SearchGroup[]) || [];
       if (!Array.isArray(groups)) groups = [];
@@ -38,14 +53,60 @@ export const getSearchGroups = (): Promise<SearchGroup[]> =>
           })),
         };
         groups = [migratedGroup];
-        await saveSearchGroups(groups);
+        await saveSearchGroupsLocally(groups);
       }
       resolve(groups);
     });
   });
 
+export const saveSearchGroupsLocally = (searchGroups: SearchGroup[]): Promise<void> =>
+  new Promise((r) => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      r();
+      return;
+    }
+    chrome.storage.local.set({ searchGroups }, r);
+  });
+
+export const clearSearchGroupsLocally = (): Promise<void> =>
+  new Promise<void>((r) => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      r();
+      return;
+    }
+    chrome.storage.local.remove(['searchGroups', 'leads'], r);
+  });
+
+function broadcastUpdates(groups: SearchGroup[]) {
+  if (typeof chrome === 'undefined' || !chrome.runtime?.sendMessage) return;
+  chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: groups }, () => {
+    if (chrome.runtime.lastError) {
+      /* ignore */
+    }
+  });
+  chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: groups.flatMap((g) => g.leads) }, () => {
+    if (chrome.runtime.lastError) {
+      /* ignore */
+    }
+  });
+}
+
+// ── SearchGroups & Leads API Integration ─────────────────────────────────────
+export const getSearchGroups = async (): Promise<SearchGroup[]> => {
+  try {
+    const groups = await apiGetSearchGroups();
+    if (Array.isArray(groups)) {
+      await saveSearchGroupsLocally(groups);
+      return groups;
+    }
+  } catch (err) {
+    console.warn('[LeadScraper] Database API unavailable, using local cache:', err);
+  }
+  return getSearchGroupsLocally();
+};
+
 export const saveSearchGroups = (searchGroups: SearchGroup[]): Promise<void> =>
-  new Promise((r) => chrome.storage.local.set({ searchGroups }, r));
+  saveSearchGroupsLocally(searchGroups);
 
 export const getLeads = async (): Promise<Lead[]> => {
   const groups = await getSearchGroups();
@@ -73,27 +134,39 @@ export const saveLeads = async (leads: Lead[]): Promise<void> => {
 
 export const clearSearchGroups = (): Promise<void> => {
   return enqueueTask(async () => {
-    await new Promise<void>((r) => chrome.storage.local.remove(['searchGroups', 'leads'], r));
+    try {
+      await apiClearAll();
+    } catch (err) {
+      console.warn('[LeadScraper] Database clear API failed, clearing local:', err);
+    }
+    await clearSearchGroupsLocally();
+    broadcastUpdates([]);
   });
 };
 
 export const clearLeads = clearSearchGroups;
 
 export const getExtractionStatus = (): Promise<ExtractionStatus> =>
-  new Promise((r) =>
+  new Promise((r) => {
+    if (typeof chrome === 'undefined' || !chrome.storage?.local) {
+      r(DEFAULT_EXTRACTION_STATUS);
+      return;
+    }
     chrome.storage.local.get(['extractionStatus'], (d) =>
       r((d.extractionStatus as ExtractionStatus) || DEFAULT_EXTRACTION_STATUS)
-    )
-  );
+    );
+  });
 
 export const setExtractionStatus = async (
   partial: Partial<ExtractionStatus>
 ): Promise<ExtractionStatus> => {
   const current = await getExtractionStatus();
   const next: ExtractionStatus = { ...current, ...partial };
-  await new Promise<void>((r) =>
-    chrome.storage.local.set({ extractionStatus: next }, () => r())
-  );
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    await new Promise<void>((r) =>
+      chrome.storage.local.set({ extractionStatus: next }, () => r())
+    );
+  }
   return next;
 };
 
@@ -102,7 +175,16 @@ export function extractPhoneDigits(phone: string): string {
 }
 
 export async function getKnownLeadsForQuery(query: string): Promise<KnownLeads> {
-  const groups = await getSearchGroups();
+  try {
+    const known = await apiGetKnownLeads(query || '');
+    if (known && Array.isArray(known.phoneDigits)) {
+      return known;
+    }
+  } catch {
+    // fallback to local computation if database API is offline
+  }
+
+  const groups = await getSearchGroupsLocally();
   const existingGroup = groups.find(
     (g) => g.query.trim().toLowerCase() === (query || '').trim().toLowerCase()
   );
@@ -201,7 +283,6 @@ export function findDuplicateInfo(
     const sameName = normName === exNormName && normName.length > 0;
 
     if (sameName) {
-      // Name + Website match: exact normalized name AND normalized website matches (length > 10 / length > 6)
       const exNormWeb = (l.website || '').trim().toLowerCase();
       if (normWeb.length > 10 && exNormWeb.length > 10 && normWeb === exNormWeb) {
         return { index: i, by: 'website' };
@@ -211,27 +292,22 @@ export function findDuplicateInfo(
         return { index: i, by: 'website' };
       }
 
-      // Name + Facebook match
       if (cleanCandFb.length > 12 && cleanExFb.length > 12 && cleanCandFb === cleanExFb) {
         return { index: i, by: 'facebook' };
       }
 
-      // Name + Instagram match
       if (cleanCandIg.length > 12 && cleanExIg.length > 12 && cleanCandIg === cleanExIg) {
         return { index: i, by: 'instagram' };
       }
 
-      // Name + LinkedIn match
       if (cleanCandLi.length > 12 && cleanExLi.length > 12 && cleanCandLi === cleanExLi) {
         return { index: i, by: 'linkedin' };
       }
 
-      // Name + WhatsApp match
       if (cleanCandWa.length >= 7 && cleanExWa.length >= 7 && cleanCandWa === cleanExWa) {
         return { index: i, by: 'whatsapp' };
       }
 
-      // Name + Address match: exact normalized name AND normalized street address matches (length > 15)
       const exNormAddr = (l.address || '').trim().toLowerCase();
       if (normAddr.length > 15 && exNormAddr.length > 15 && normAddr === exNormAddr) {
         return { index: i, by: 'address' };
@@ -250,24 +326,58 @@ export function isDuplicateLead(candidate: Lead, existingLeads: Lead[]): boolean
   return findDuplicateIndex(candidate, existingLeads) !== -1;
 }
 
+export function updateLeadRemark(
+  groupId: string,
+  leadId: string,
+  remark: string
+): Promise<SearchGroup[]> {
+  return enqueueTask(async () => {
+    try {
+      const updatedGroups = await apiUpdateLeadRemark(leadId, remark, groupId);
+      if (Array.isArray(updatedGroups)) {
+        await saveSearchGroupsLocally(updatedGroups);
+        broadcastUpdates(updatedGroups);
+        return updatedGroups;
+      }
+    } catch (err) {
+      console.warn('[LeadScraper] Database updateLeadRemark API failed, falling back to local:', err);
+    }
+
+    const groups = await getSearchGroupsLocally();
+    const targetGroup = groups.find((g) => g.id === groupId);
+    if (targetGroup) {
+      const targetLead = targetGroup.leads.find((l) => l.id === leadId);
+      if (targetLead) {
+        targetLead.remark = remark;
+        targetGroup.updatedAt = Date.now();
+        await saveSearchGroupsLocally(groups);
+        broadcastUpdates(groups);
+      }
+    }
+    return groups;
+  });
+}
+
 export function deleteLead(groupId: string, leadId: string): Promise<SearchGroup[]> {
   return enqueueTask(async () => {
-    const groups = await getSearchGroups();
+    try {
+      const updatedGroups = await apiDeleteLead(groupId, leadId);
+      if (Array.isArray(updatedGroups)) {
+        await saveSearchGroupsLocally(updatedGroups);
+        broadcastUpdates(updatedGroups);
+        return updatedGroups;
+      }
+    } catch (err) {
+      console.warn('[LeadScraper] Database deleteLead API failed, falling back to local:', err);
+    }
+
+    const groups = await getSearchGroupsLocally();
     const targetGroup = groups.find((g) => g.id === groupId);
     if (targetGroup) {
       targetGroup.leads = targetGroup.leads.filter((l) => l.id !== leadId);
       targetGroup.updatedAt = Date.now();
-      await saveSearchGroups(groups);
-      chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: groups }, () => {
-        if (chrome.runtime.lastError) {
-          /* ignore */
-        }
-      });
-      chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: groups.flatMap((g) => g.leads) }, () => {
-        if (chrome.runtime.lastError) {
-          /* ignore */
-        }
-      });
+      await saveSearchGroupsLocally(groups);
+      broadcastUpdates(groups);
     }
     return groups;
   });
@@ -275,24 +385,26 @@ export function deleteLead(groupId: string, leadId: string): Promise<SearchGroup
 
 export function deleteSearchGroup(groupId: string): Promise<SearchGroup[]> {
   return enqueueTask(async () => {
-    let groups = await getSearchGroups();
+    try {
+      const updatedGroups = await apiDeleteSearchGroup(groupId);
+      if (Array.isArray(updatedGroups)) {
+        await saveSearchGroupsLocally(updatedGroups);
+        broadcastUpdates(updatedGroups);
+        return updatedGroups;
+      }
+    } catch (err) {
+      console.warn('[LeadScraper] Database deleteSearchGroup API failed, falling back to local:', err);
+    }
+
+    let groups = await getSearchGroupsLocally();
     groups = groups.filter((g) => g.id !== groupId);
-    await saveSearchGroups(groups);
-    chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: groups }, () => {
-      if (chrome.runtime.lastError) {
-        /* ignore */
-      }
-    });
-    chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: groups.flatMap((g) => g.leads) }, () => {
-      if (chrome.runtime.lastError) {
-        /* ignore */
-      }
-    });
+    await saveSearchGroupsLocally(groups);
+    broadcastUpdates(groups);
     return groups;
   });
 }
 
-export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count: number }> {
+export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count: number; by?: string }> {
   const task = async () => {
     if (!newLead || !newLead.name) {
       const current = await getSearchGroups();
@@ -310,8 +422,24 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
     const activeQuery = (status.activeQuery || newLead.searchQuery || '').trim() || 'Direct Extraction';
     newLead.searchQuery = activeQuery;
 
-    // 3. Locate or create target SearchGroup
-    const groups = await getSearchGroups();
+    // 3. Primary: Save to Database via API
+    try {
+      const res = await apiSaveLead(newLead);
+      const groups = await apiGetSearchGroups();
+      await saveSearchGroupsLocally(groups);
+      broadcastUpdates(groups);
+
+      if (newLead.website && !isAnySocialProfile(newLead.website) && !newLead.email) {
+        enrichLeadEmail(newLead).catch(() => {});
+      }
+
+      return res;
+    } catch (err) {
+      console.warn('[LeadScraper] Database save API unavailable, using local fallback:', err);
+    }
+
+    // 4. Fallback to Local Storage Deduplication & Merging
+    const groups = await getSearchGroupsLocally();
     let group = groups.find((g) => g.query.trim().toLowerCase() === activeQuery.toLowerCase());
 
     if (!group) {
@@ -327,7 +455,6 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
       group.updatedAt = Date.now();
     }
 
-    // 4. Duplicate detection and merging strictly within this group
     const dupInfo = findDuplicateInfo(newLead, group.leads);
     const dupIndex = dupInfo.index;
 
@@ -336,7 +463,6 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
       let changed = false;
       let websiteNewlyFilled = false;
 
-      // Fill ONLY empty fields of the stored lead from the new one; never overwrite non-empty values
       if (!existing.phone && newLead.phone) {
         existing.phone = newLead.phone;
         changed = true;
@@ -395,19 +521,9 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
 
       if (changed) {
         group.updatedAt = Date.now();
-        await saveSearchGroups(groups);
-        chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: groups }, () => {
-          if (chrome.runtime.lastError) {
-            /* ignore popup closed cleanly */
-          }
-        });
-        chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: groups.flatMap((g) => g.leads) }, () => {
-          if (chrome.runtime.lastError) {
-            /* ignore popup closed cleanly */
-          }
-        });
+        await saveSearchGroupsLocally(groups);
+        broadcastUpdates(groups);
 
-        // If a website was newly filled and email is empty, call enrichLeadEmail(...)
         if (websiteNewlyFilled && !existing.email) {
           enrichLeadEmail(existing).catch(() => {});
         }
@@ -420,20 +536,9 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
 
     group.leads.push(newLead);
     group.updatedAt = Date.now();
-    await saveSearchGroups(groups);
+    await saveSearchGroupsLocally(groups);
+    broadcastUpdates(groups);
 
-    chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: groups }, () => {
-      if (chrome.runtime.lastError) {
-        /* ignore */
-      }
-    });
-    chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: groups.flatMap((g) => g.leads) }, () => {
-      if (chrome.runtime.lastError) {
-        /* ignore */
-      }
-    });
-
-    // Asynchronously enrich email if website is present and email is missing
     if (newLead.website && !isAnySocialProfile(newLead.website) && !newLead.email) {
       enrichLeadEmail(newLead).catch(() => {});
     }
@@ -450,7 +555,18 @@ export function importLeads(
   groupId?: string
 ): Promise<{ searchGroups: SearchGroup[]; targetGroupId: string }> {
   return enqueueTask(async () => {
-    const groups = await getSearchGroups();
+    try {
+      const res = await apiImportLeads(leads, groupName, groupId);
+      if (res && Array.isArray(res.searchGroups)) {
+        await saveSearchGroupsLocally(res.searchGroups);
+        broadcastUpdates(res.searchGroups);
+        return res;
+      }
+    } catch (err) {
+      console.warn('[LeadScraper] Database importLeads API failed, using local fallback:', err);
+    }
+
+    const groups = await getSearchGroupsLocally();
     let targetGroup: SearchGroup | undefined;
 
     if (groupId) {
@@ -505,18 +621,8 @@ export function importLeads(
     }
 
     targetGroup.updatedAt = Date.now();
-    await saveSearchGroups(groups);
-
-    chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: groups }, () => {
-      if (chrome.runtime.lastError) {
-        /* ignore */
-      }
-    });
-    chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: groups.flatMap((g) => g.leads) }, () => {
-      if (chrome.runtime.lastError) {
-        /* ignore */
-      }
-    });
+    await saveSearchGroupsLocally(groups);
+    broadcastUpdates(groups);
 
     return { searchGroups: groups, targetGroupId: targetGroup.id };
   });

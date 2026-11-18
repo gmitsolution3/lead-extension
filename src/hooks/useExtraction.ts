@@ -283,6 +283,17 @@ export function useExtraction() {
     }
   };
 
+  // ── Update lead remark ───────────────────────────────────────────────────
+  const handleUpdateRemark = (groupId: string, leadId: string, remark: string) => {
+    sendMessageWithRetry({ type: 'UPDATE_LEAD_REMARK', groupId, leadId, remark }, (res) => {
+      if (res?.searchGroups) {
+        updateGroups(res.searchGroups);
+      } else {
+        refreshSearchGroups();
+      }
+    });
+  };
+
   // ── Delete single lead from group ────────────────────────────────────────
   const handleDeleteLead = (groupId: string, leadId: string) => {
     sendMessageWithRetry({ type: 'DELETE_LEAD', groupId, leadId }, (res) => {
@@ -374,6 +385,7 @@ export function useExtraction() {
     setLimit: updateLimit,
     handleImportCSV,
     handleDeleteLead,
+    handleUpdateRemark,
     handleDeleteSearchGroup,
     handleExportGroupCSV,
     handleExportGroupXML,
