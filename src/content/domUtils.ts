@@ -277,7 +277,7 @@ export function extractWebsiteFromElement(container: HTMLElement): string {
 export function saveLead(
   lead: object
 ): Promise<{ status: string; count: number; by?: string } | undefined> {
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
     let detectedQuery = (lead as any).searchQuery;
     if (!detectedQuery && typeof document !== 'undefined') {
       const input = document.querySelector<HTMLInputElement>('#searchboxinput');
@@ -291,8 +291,13 @@ export function saveLead(
     const payload = detectedQuery ? { ...lead, searchQuery: detectedQuery } : lead;
     chrome.runtime.sendMessage({ type: 'SAVE_LEAD', payload }, (res) => {
       if (chrome.runtime.lastError) {
-        console.warn('[LeadScraper] SAVE_LEAD error:', chrome.runtime.lastError.message);
-        resolve(undefined);
+        const errMsg = chrome.runtime.lastError.message || 'Background service unreachable';
+        console.warn('[LeadScraper] SAVE_LEAD error:', errMsg);
+        reject(new Error(errMsg));
+      } else if (res?.status === 'error') {
+        const errMsg = res?.error || 'Unable to save lead: Server is currently offline.';
+        console.error('[LeadScraper] Server Save Error:', errMsg);
+        reject(new Error(errMsg));
       } else {
         console.log(
           '[LeadScraper] Saved. Total:',

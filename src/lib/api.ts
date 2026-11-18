@@ -1,27 +1,37 @@
+import { axiosInstance, API_BASE_URL } from './axiosInstance';
 import type { Lead, SearchGroup, KnownLeads } from '@/types/lead';
 
-export const API_BASE_URL = 'http://localhost:9000/api/v1';
+export { API_BASE_URL, axiosInstance };
 
-async function fetchJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      ...options?.headers,
-    },
-  });
+async function request<T>(
+  method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
+  url: string,
+  data?: any
+): Promise<T> {
+  try {
+    const res = await axiosInstance.request({
+      method,
+      url,
+      data,
+    });
 
-  if (!res.ok) {
-    const errorBody = await res.text().catch(() => '');
-    throw new Error(`API error [${res.status}]: ${errorBody || res.statusText}`);
+    if (res.data && res.data.data !== undefined) {
+      return res.data.data as T;
+    }
+    return res.data as T;
+  } catch (err: any) {
+    const message =
+      err.response?.data?.message ||
+      err.response?.data?.error ||
+      'Unable to connect to the server. Please ensure the service is running.';
+    console.error(`[API Error] ${method} ${url}:`, message);
+    throw new Error(message);
   }
-
-  const json = await res.json();
-  return json.data !== undefined ? json.data : json;
 }
 
 export async function apiGetSearchGroups(): Promise<SearchGroup[]> {
-  return fetchJson<SearchGroup[]>(`${API_BASE_URL}/search-groups`);
+  const data = await request<SearchGroup[]>('GET', '/search-groups');
+  return Array.isArray(data) ? data : [];
 }
 
 export async function apiSaveLead(lead: Partial<Lead>): Promise<{
@@ -29,10 +39,7 @@ export async function apiSaveLead(lead: Partial<Lead>): Promise<{
   count: number;
   by?: string;
 }> {
-  return fetchJson(`${API_BASE_URL}/leads/save`, {
-    method: 'POST',
-    body: JSON.stringify(lead),
-  });
+  return request('POST', '/leads/save', lead);
 }
 
 export async function apiUpdateLeadRemark(
@@ -40,47 +47,35 @@ export async function apiUpdateLeadRemark(
   remark: string,
   groupId?: string
 ): Promise<SearchGroup[]> {
-  return fetchJson<SearchGroup[]>(
-    `${API_BASE_URL}/leads/${encodeURIComponent(leadId)}/remark`,
-    {
-      method: 'PATCH',
-      body: JSON.stringify({ remark, groupId }),
-    }
-  );
+  return request<SearchGroup[]>('PATCH', `/leads/${encodeURIComponent(leadId)}/remark`, {
+    remark,
+    groupId,
+  });
 }
 
 export async function apiGetKnownLeads(query: string): Promise<KnownLeads> {
   const q = encodeURIComponent(query || '');
-  return fetchJson<KnownLeads>(`${API_BASE_URL}/leads/known?query=${q}`);
+  return request<KnownLeads>('GET', `/leads/known?query=${q}`);
 }
 
 export async function apiDeleteLead(
   groupId: string,
   leadId: string
 ): Promise<SearchGroup[]> {
-  return fetchJson<SearchGroup[]>(
-    `${API_BASE_URL}/leads/group/${encodeURIComponent(groupId)}/lead/${encodeURIComponent(leadId)}`,
-    {
-      method: 'DELETE',
-    }
+  return request<SearchGroup[]>(
+    'DELETE',
+    `/leads/group/${encodeURIComponent(groupId)}/lead/${encodeURIComponent(leadId)}`
   );
 }
 
 export async function apiDeleteSearchGroup(
   groupId: string
 ): Promise<SearchGroup[]> {
-  return fetchJson<SearchGroup[]>(
-    `${API_BASE_URL}/leads/group/${encodeURIComponent(groupId)}`,
-    {
-      method: 'DELETE',
-    }
-  );
+  return request<SearchGroup[]>('DELETE', `/leads/group/${encodeURIComponent(groupId)}`);
 }
 
 export async function apiClearAll(): Promise<void> {
-  await fetchJson(`${API_BASE_URL}/leads/clear`, {
-    method: 'DELETE',
-  });
+  await request('DELETE', '/leads/clear');
 }
 
 export async function apiImportLeads(
@@ -88,8 +83,5 @@ export async function apiImportLeads(
   groupName?: string,
   groupId?: string
 ): Promise<{ searchGroups: SearchGroup[]; targetGroupId: string }> {
-  return fetchJson(`${API_BASE_URL}/leads/import`, {
-    method: 'POST',
-    body: JSON.stringify({ leads, groupName, groupId }),
-  });
+  return request('POST', '/leads/import', { leads, groupName, groupId });
 }

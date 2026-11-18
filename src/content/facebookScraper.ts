@@ -957,7 +957,13 @@ export async function scrapeFacebookPages(
         continue;
       }
 
-      const saveRes = await saveLead(lead);
+      let saveRes;
+      try {
+        saveRes = await saveLead(lead);
+      } catch (saveErr: any) {
+        console.error('[LeadScraper][FB] Fatal database save error:', saveErr?.message || saveErr);
+        throw saveErr;
+      }
       if (saveRes?.status === 'merged' || saveRes?.status === 'duplicate') {
         merged++;
         console.log(

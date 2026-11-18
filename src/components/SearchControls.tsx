@@ -1,4 +1,4 @@
-import { Search, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
+import { Search, Loader2, CheckCircle2, AlertCircle, AlertTriangle } from 'lucide-react';
 import type { Status, ExtractionLimit, PlatformType } from '@/types/lead';
 
 interface SearchControlsProps {
@@ -14,6 +14,7 @@ interface SearchControlsProps {
   setLimit?: (limit: ExtractionLimit) => void;
   selectedPlatform?: PlatformType;
   setSelectedPlatform?: (platform: PlatformType) => void;
+  backendConnected?: boolean | null;
 }
 
 const platformOptions: PlatformType[] = ['Google Maps', 'Facebook', 'LinkedIn', 'Instagram'];
@@ -38,6 +39,7 @@ export function SearchControls({
   setLimit,
   selectedPlatform = 'Google Maps',
   setSelectedPlatform,
+  backendConnected,
 }: SearchControlsProps) {
   const limitOptions: ExtractionLimit[] = [25, 50, 100, 0];
 
@@ -52,6 +54,19 @@ export function SearchControls({
 
   return (
     <div className="px-5 pt-3.5 flex flex-col gap-2.5">
+      {/* Backend Offline Warning Banner */}
+      {backendConnected === false && (
+        <div className="flex items-start gap-2.5 text-xs text-amber-900 bg-amber-50/90 border border-amber-300 rounded-xl p-3 shadow-2xs animate-fadeIn">
+          <AlertTriangle className="h-4 w-4 shrink-0 text-amber-600 mt-0.5" />
+          <div className="flex flex-col gap-0.5 min-w-0">
+            <span className="font-semibold text-amber-950 text-xs">Server Offline</span>
+            <span className="text-[11px] text-amber-800 leading-tight">
+              Unable to connect to the server. Please ensure the server is running to collect and save leads.
+            </span>
+          </div>
+        </div>
+      )}
+
       {/* Platform Selector */}
       <div className="flex items-center justify-between text-xs">
         <span className="text-[11px] font-semibold text-muted-foreground uppercase tracking-wider">
@@ -119,8 +134,9 @@ export function SearchControls({
       {!isExtracting ? (
         <button
           onClick={() => handleStart()}
-          disabled={!query.trim()}
+          disabled={!query.trim() || backendConnected === false}
           className="w-full h-11 rounded-xl bg-primary text-primary-foreground font-semibold text-sm flex items-center justify-center gap-2 hover:bg-botanical-800 active:scale-[0.99] disabled:opacity-40 disabled:cursor-not-allowed shadow-paper transition-all duration-150 cursor-pointer"
+          title={backendConnected === false ? 'Server is offline. Please ensure the server is running.' : 'Start Extraction'}
         >
           <Search className="h-4 w-4 stroke-[2.5]" />
           Start Extraction
@@ -144,9 +160,9 @@ export function SearchControls({
       )}
 
       {status === 'error' && (
-        <div className="flex items-center gap-2.5 text-xs text-terracotta-800 bg-terracotta-50 border border-terracotta-200 rounded-xl px-3.5 py-2.5 font-medium shadow-2xs">
-          <AlertCircle className="h-4 w-4 shrink-0 text-terracotta" />
-          <span className="truncate">{errorMsg || 'An error occurred during extraction.'}</span>
+        <div className="flex items-start gap-2.5 text-xs text-terracotta-800 bg-terracotta-50 border border-terracotta-200 rounded-xl px-3.5 py-2.5 font-medium shadow-2xs">
+          <AlertCircle className="h-4 w-4 shrink-0 text-terracotta mt-0.5" />
+          <span className="break-words leading-tight">{errorMsg || 'An error occurred during extraction.'}</span>
         </div>
       )}
 

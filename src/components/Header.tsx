@@ -3,23 +3,42 @@ import { Target } from 'lucide-react';
 interface HeaderProps {
   platform: string;
   platformColor: string;
+  backendConnected?: boolean | null;
 }
 
-export function Header({ platform, platformColor }: HeaderProps) {
+export function Header({ platform, platformColor, backendConnected }: HeaderProps) {
   const isGoogleMaps = platform === 'Google Maps';
 
   return (
-    <div className="px-5 pt-4 pb-3.5 border-b border-border bg-card/90 backdrop-blur-xs">
+    <div className="px-5 pt-3.5 pb-3 border-b border-border bg-card/90 backdrop-blur-xs">
       <div className="flex items-center justify-between">
-        {/* Left: Crisp branding with botanical icon badge and title */}
+        {/* Left: Crisp branding with botanical icon badge, title and backend status indicator */}
         <div className="flex items-center gap-2.5">
           <div className="h-8 w-8 rounded-xl bg-botanical-50 border border-botanical-200/80 flex items-center justify-center text-botanical shadow-2xs">
             <Target className="h-4 w-4 text-botanical-700" />
           </div>
-          <div>
-            <h1 className="text-base font-semibold tracking-tight text-foreground leading-tight">
+          <div className="flex flex-col">
+            <h1 className="text-sm font-semibold tracking-tight text-foreground leading-tight">
               Lead Scraper
             </h1>
+            <div className="flex items-center gap-1.5 mt-0.5" title={backendConnected === true ? 'Server is online' : 'Server is offline'}>
+              <span
+                className={`inline-block h-1.5 w-1.5 rounded-full ${
+                  backendConnected === true
+                    ? 'bg-emerald-500'
+                    : backendConnected === false
+                    ? 'bg-rose-500'
+                    : 'bg-amber-400'
+                }`}
+              />
+              <span className="text-[10px] text-muted-foreground font-medium">
+                {backendConnected === true
+                  ? 'Connected'
+                  : backendConnected === false
+                  ? 'Offline'
+                  : 'Connecting...'}
+              </span>
+            </div>
           </div>
         </div>
 

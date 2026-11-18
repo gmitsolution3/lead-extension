@@ -1,13 +1,11 @@
 import { useState, useMemo, useRef, useEffect } from 'react';
-import { ArrowLeft, Trash2, Search, X, Download, Upload, ChevronDown } from 'lucide-react';
+import { ArrowLeft, Search, X, Download, Upload, ChevronDown } from 'lucide-react';
 import type { Lead, SearchGroup } from '@/types/lead';
 import { LeadCard } from './LeadCard';
 
 interface SearchDetailViewProps {
   group: SearchGroup;
   onBack: () => void;
-  onDeleteGroup: (groupId: string) => void;
-  onDeleteLead: (groupId: string, leadId: string) => void;
   onExportCSV: (group: SearchGroup) => void;
   onExportXML: (group: SearchGroup) => void;
   onSelectLead: (lead: Lead) => void;
@@ -30,8 +28,6 @@ function formatRelativeTime(timestamp: number): string {
 export function SearchDetailView({
   group,
   onBack,
-  onDeleteGroup,
-  onDeleteLead,
   onExportCSV,
   onExportXML,
   onSelectLead,
@@ -94,17 +90,6 @@ export function SearchDetailView({
     });
   }, [group.leads, filterText, filterNoWebsiteOnly, filterSource]);
 
-  const handleDeleteGroup = () => {
-    const confirmed = window.confirm(
-      `Delete search group "${group.query}" and its ${group.leads.length} lead${
-        group.leads.length !== 1 ? 's' : ''
-      }?`
-    );
-    if (confirmed) {
-      onDeleteGroup(group.id);
-    }
-  };
-
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-background text-foreground overflow-hidden">
       {/* 1. Navigation Header Bar */}
@@ -128,15 +113,6 @@ export function SearchDetailView({
             {formatRelativeTime(group.createdAt)}
           </span>
         </div>
-
-        <button
-          type="button"
-          onClick={handleDeleteGroup}
-          className="p-1.5 rounded-lg text-muted-foreground hover:text-terracotta hover:bg-terracotta-50 transition-colors shrink-0 cursor-pointer"
-          title="Delete this entire search session"
-        >
-          <Trash2 className="h-4 w-4" />
-        </button>
       </div>
 
       {/* 2. Local Filter Bar */}
@@ -229,7 +205,6 @@ export function SearchDetailView({
               key={lead.id}
               lead={lead}
               onClick={() => onSelectLead(lead)}
-              onDelete={(leadId) => onDeleteLead(group.id, leadId)}
             />
           ))
         )}

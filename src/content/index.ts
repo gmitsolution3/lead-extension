@@ -50,8 +50,10 @@ try {
           return true;
         }
         isExtracting = true;
+        let hadError = false;
         startScrapeProcess(req.knownLeads, req.limit, req.platform)
           .catch((err) => {
+            hadError = true;
             console.error('[LeadScraper] Error:', err);
             chrome.runtime.sendMessage(
               { type: 'EXTRACTION_ERROR', message: String(err?.message || err) },
@@ -64,11 +66,13 @@ try {
           })
           .finally(() => {
             isExtracting = false;
-            chrome.runtime.sendMessage({ type: 'EXTRACTION_DONE' }, () => {
-              if (chrome.runtime.lastError) {
-                /* ignore */
-              }
-            });
+            if (!hadError) {
+              chrome.runtime.sendMessage({ type: 'EXTRACTION_DONE' }, () => {
+                if (chrome.runtime.lastError) {
+                  /* ignore */
+                }
+              });
+            }
           });
         sendResponse({ status: 'started' });
         return true;

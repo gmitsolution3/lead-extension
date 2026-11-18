@@ -196,7 +196,7 @@ export async function scrapeGoogleMaps(
     const singlePane = mains[0] || null;
     const singleLead = extractFromDetailPanel(singlePane);
     if (singleLead?.name) {
-      saveLead(singleLead);
+      await saveLead(singleLead);
       newlyCollectedCount++;
       if (limit > 0 && newlyCollectedCount >= limit) {
         console.log(`[LeadScraper] Reached target limit of ${limit} leads. Auto-stopping...`);
@@ -446,7 +446,7 @@ export async function scrapeGoogleMaps(
 
       if (lead.name) {
         console.log('[LeadScraper] Lead:', lead.name, '| phone:', lead.phone, '| web:', lead.website);
-        saveLead(lead);
+        await saveLead(lead);
         newlyCollectedCount++;
 
         // Add newly collected identifiers to prevent re-visiting on dynamic page re-renders

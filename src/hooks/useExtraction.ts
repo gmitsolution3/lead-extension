@@ -20,6 +20,8 @@ export function detectPlatform(url: string): PlatformType {
 export function useExtraction() {
   const [status, setStatus] = useState<Status>('idle');
   const [errorMsg, setErrorMsg] = useState('');
+  const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
+  const [backendError, setBackendError] = useState<string>('');
   const [query, setQuery] = useState('');
   const [searchGroups, setSearchGroups] = useState<SearchGroup[]>([]);
   const [currentView, setCurrentView] = useState<ActiveView>({ name: 'HOME' });
@@ -118,7 +120,13 @@ export function useExtraction() {
   // ── Load stored search groups ─────────────────────────────────────────────
   const refreshSearchGroups = useCallback(() => {
     sendMessageWithRetry({ type: 'GET_SEARCH_GROUPS' }, (res) => {
-      if (res?.searchGroups) {
+      if (res?.status === 'error' || res?.error) {
+        setBackendConnected(false);
+        setBackendError(res.error || 'Unable to connect to the server.');
+        console.warn('[LeadScraper] Server disconnected:', res.error);
+      } else if (res?.searchGroups) {
+        setBackendConnected(true);
+        setBackendError('');
         updateGroups(res.searchGroups);
       }
     });
@@ -172,6 +180,11 @@ export function useExtraction() {
 
   // ── Start extraction (Auto-route to Search Detail View) ───────────────────
   const handleStart = (limitOverride?: ExtractionLimit, platformOverride?: PlatformType) => {
+    if (backendConnected === false) {
+      setStatus('error');
+      setErrorMsg('Server is offline. Please ensure the server is running to collect and save leads.');
+      return;
+    }
     if (!query.trim()) return;
     const trimmed = query.trim();
     const effectiveLimit = limitOverride !== undefined ? limitOverride : limit;
@@ -264,6 +277,11 @@ export function useExtraction() {
             groupId: targetGroupId,
           },
           (res) => {
+            if (res?.status === 'error' || res?.error) {
+              alert('Failed to import leads: ' + (res.error || 'Backend API error'));
+              resolve(false);
+              return;
+            }
             if (res?.searchGroups) {
               updateGroups(res.searchGroups);
               if (res.targetGroupId) {
@@ -286,7 +304,9 @@ export function useExtraction() {
   // ── Update lead remark ───────────────────────────────────────────────────
   const handleUpdateRemark = (groupId: string, leadId: string, remark: string) => {
     sendMessageWithRetry({ type: 'UPDATE_LEAD_REMARK', groupId, leadId, remark }, (res) => {
-      if (res?.searchGroups) {
+      if (res?.status === 'error' || res?.error) {
+        console.error('Failed to update remark:', res?.error);
+      } else if (res?.searchGroups) {
         updateGroups(res.searchGroups);
       } else {
         refreshSearchGroups();
@@ -297,7 +317,9 @@ export function useExtraction() {
   // ── Delete single lead from group ────────────────────────────────────────
   const handleDeleteLead = (groupId: string, leadId: string) => {
     sendMessageWithRetry({ type: 'DELETE_LEAD', groupId, leadId }, (res) => {
-      if (res?.searchGroups) {
+      if (res?.status === 'error' || res?.error) {
+        console.error('Failed to delete lead:', res?.error);
+      } else if (res?.searchGroups) {
         updateGroups(res.searchGroups);
       } else {
         refreshSearchGroups();
@@ -311,7 +333,9 @@ export function useExtraction() {
       goBack();
     }
     sendMessageWithRetry({ type: 'DELETE_SEARCH_GROUP', groupId }, (res) => {
-      if (res?.searchGroups) {
+      if (res?.status === 'error' || res?.error) {
+        console.error('Failed to delete search group:', res?.error);
+      } else if (res?.searchGroups) {
         updateGroups(res.searchGroups);
       } else {
         refreshSearchGroups();
@@ -390,5 +414,7 @@ export function useExtraction() {
     handleExportGroupCSV,
     handleExportGroupXML,
     refreshSearchGroups,
+    backendConnected,
+    backendError,
   };
 }

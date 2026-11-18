@@ -43,6 +43,9 @@ globalThis.chrome = {
   },
 };
 
+import { setupMockBackend } from './mock_backend.mjs';
+setupMockBackend();
+
 import assert from 'node:assert';
 import {
   normalizeUrl,
@@ -210,6 +213,9 @@ assert.strictEqual(findDuplicateIndex({ id: 'c5', source: 'Google Maps', name: '
 // Non-duplicate
 assert.strictEqual(findDuplicateIndex({ id: 'c6', source: 'Google Maps', name: 'Brand New Shop', phone: '01999999999', email: '', website: 'https://newshop.com' }, existing), -1);
 
+// Match by ID
+assert.strictEqual(findDuplicateIndex({ id: '1', source: 'Google Maps', name: 'Updated Name Without Contact Info' }, existing), 0);
+
 // 8. generateCsv, generateXml, parseLeadsFromCsv
 console.log('Testing generateCsv, generateXml & parseLeadsFromCsv...');
 const sampleLeads = [
@@ -273,25 +279,13 @@ assert.strictEqual(parsedLeads[1].name, 'Only Social Shop');
 assert.strictEqual(parsedLeads[1].website, '');
 assert.strictEqual(parsedLeads[1].facebook, 'https://facebook.com/onlysocial');
 
-// 9. Storage, SearchGroups, Migration, and Scoped Deduplication
-console.log('Testing SearchGroups, migration & scoped deduplication...');
+// 9. Storage, SearchGroups, and Scoped Deduplication via Backend
+console.log('Testing SearchGroups, backend storage & scoped deduplication...');
 await clearSearchGroups();
 
-// 9.1: Automatic migration from legacy leads
-storage = {
-  leads: [
-    { source: 'Google Maps', name: 'Legacy Lead 1', phone: '01711111111', email: '', website: '' },
-    { source: 'Google Maps', name: 'Legacy Lead 2', phone: '01722222222', email: '', website: '' },
-  ],
-};
-const migrated = await getSearchGroups();
-assert.strictEqual(migrated.length, 1, 'Should migrate legacy leads into 1 SearchGroup');
-assert.strictEqual(migrated[0].query, 'Previous Leads');
-assert.strictEqual(migrated[0].leads.length, 2);
-assert.ok(migrated[0].leads[0].id, 'Migrated leads must have IDs assigned');
-
-// Clear storage for fresh test
-await clearSearchGroups();
+// 9.1: Verify clean backend state on clear
+const initialGroups = await getSearchGroups();
+assert.strictEqual(initialGroups.length, 0, 'Should start with empty backend groups');
 
 // 9.2: Save leads under query "pet shop mirpur 10"
 await setExtractionStatus({ isExtracting: true, activeQuery: 'pet shop mirpur 10' });

@@ -1,6 +1,8 @@
 import type { Lead } from '@/types/lead';
+import axios from 'axios';
 import { normalizeUrl } from '@/lib/url';
-import { getSearchGroups, saveSearchGroups, extractPhoneDigits, enqueueTask } from './storage';
+import { apiSaveLead } from '@/lib/api';
+import { getSearchGroups, extractPhoneDigits, enqueueTask } from './storage';
 
 const EMAIL_REGEX = /[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/gi;
 const IGNORED_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.svg', '.webp', '.gif', '.js', '.css', '.woff', '.woff2'];
@@ -26,17 +28,14 @@ export function extractEmailsFromHtml(html: string): string[] {
 
 export async function fetchWithTimeout(url: string, timeoutMs = 5000): Promise<string | null> {
   try {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    const res = await fetch(url, {
-      signal: controller.signal,
+    const res = await axios.get(url, {
+      timeout: timeoutMs,
+      responseType: 'text',
       headers: {
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
       },
     });
-    clearTimeout(timer);
-    if (!res.ok) return null;
-    return await res.text();
+    return typeof res.data === 'string' ? res.data : JSON.stringify(res.data);
   } catch {
     return null;
   }
@@ -71,13 +70,18 @@ export function enqueueUpdateLeadEmail(targetLead: Lead, discoveredEmail: string
     }
 
     if (updated) {
-      await saveSearchGroups(groups);
-      chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: groups }, () => {
+      try {
+        await apiSaveLead({ ...targetLead, email: discoveredEmail });
+      } catch (err) {
+        console.warn('[LeadScraper] Failed to save enriched email to backend:', err);
+      }
+      const freshGroups = await getSearchGroups();
+      chrome.runtime.sendMessage({ type: 'SEARCH_GROUPS_UPDATED', searchGroups: freshGroups }, () => {
         if (chrome.runtime.lastError) {
           /* ignore popup closed error */
         }
       });
-      chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: groups.flatMap((g) => g.leads) }, () => {
+      chrome.runtime.sendMessage({ type: 'LEADS_UPDATED', leads: freshGroups.flatMap((g) => g.leads) }, () => {
         if (chrome.runtime.lastError) {
           /* ignore popup closed error */
         }

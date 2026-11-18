@@ -63,6 +63,9 @@ globalThis.chrome = {
   downloads: { download: (opts, cb) => cb?.() },
 };
 
+import { setupMockBackend } from './mock_backend.mjs';
+setupMockBackend();
+
 import {
   enqueueSaveLead,
   getSearchGroups,

@@ -40,7 +40,9 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
   // ── GET_EXTRACTION_STATUS ──────────────────────────────────────────────────
   if (req.type === 'GET_EXTRACTION_STATUS') {
-    getExtractionStatus().then((status) => sendResponse(status));
+    getExtractionStatus()
+      .then((status) => sendResponse(status))
+      .catch((err) => sendResponse({ isExtracting: false, error: err?.message || String(err) }));
     return true;
   }
 
@@ -122,75 +124,116 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
   // ── FB_OPEN_AND_SCRAPE: open detail tab in background and scrape ────────
   if (req.type === 'FB_OPEN_AND_SCRAPE' || req.action === 'FB_OPEN_AND_SCRAPE') {
-    openAndScrapeFacebookPage(req.url, req.nameHint).then((res) => {
-      sendResponse(res);
-    });
+    openAndScrapeFacebookPage(req.url, req.nameHint)
+      .then((res) => {
+        sendResponse(res);
+      })
+      .catch((err) => {
+        sendResponse({ status: 'error', error: err?.message || String(err) });
+      });
     return true;
   }
 
   // ── SAVE_LEAD (Serialized Queue & Deduplication) ──────────────────────────
   if (req.type === 'SAVE_LEAD') {
-    enqueueSaveLead(req.payload as Lead).then((res) => {
-      sendResponse(res);
-    });
+    enqueueSaveLead(req.payload as Lead)
+      .then((res) => {
+        sendResponse(res);
+      })
+      .catch((err) => {
+        sendResponse({ status: 'error', error: err?.message || String(err) });
+      });
     return true;
   }
 
   // ── GET_SEARCH_GROUPS ──────────────────────────────────────────────────────
   if (req.type === 'GET_SEARCH_GROUPS') {
-    getSearchGroups().then((searchGroups) => sendResponse({ searchGroups }));
+    getSearchGroups()
+      .then((searchGroups) => sendResponse({ status: 'ok', searchGroups }))
+      .catch((err) => {
+        sendResponse({
+          status: 'error',
+          searchGroups: [],
+          error: err?.message || String(err),
+        });
+      });
     return true;
   }
 
   // ── DELETE_LEAD ────────────────────────────────────────────────────────────
   if (req.type === 'DELETE_LEAD') {
-    deleteLead(req.groupId, req.leadId).then((searchGroups) => {
-      sendResponse({ status: 'ok', searchGroups });
-    });
+    deleteLead(req.groupId, req.leadId)
+      .then((searchGroups) => {
+        sendResponse({ status: 'ok', searchGroups });
+      })
+      .catch((err) => {
+        sendResponse({ status: 'error', error: err?.message || String(err) });
+      });
     return true;
   }
 
   // ── UPDATE_LEAD_REMARK ─────────────────────────────────────────────────────
   if (req.type === 'UPDATE_LEAD_REMARK') {
-    updateLeadRemark(req.groupId, req.leadId, req.remark).then((searchGroups) => {
-      sendResponse({ status: 'ok', searchGroups });
-    });
+    updateLeadRemark(req.groupId, req.leadId, req.remark)
+      .then((searchGroups) => {
+        sendResponse({ status: 'ok', searchGroups });
+      })
+      .catch((err) => {
+        sendResponse({ status: 'error', error: err?.message || String(err) });
+      });
     return true;
   }
 
   // ── DELETE_SEARCH_GROUP ────────────────────────────────────────────────────
   if (req.type === 'DELETE_SEARCH_GROUP') {
-    deleteSearchGroup(req.groupId).then((searchGroups) => {
-      sendResponse({ status: 'ok', searchGroups });
-    });
+    deleteSearchGroup(req.groupId)
+      .then((searchGroups) => {
+        sendResponse({ status: 'ok', searchGroups });
+      })
+      .catch((err) => {
+        sendResponse({ status: 'error', error: err?.message || String(err) });
+      });
     return true;
   }
 
   // ── GET_LEADS (Compatibility) ──────────────────────────────────────────────
   if (req.type === 'GET_LEADS') {
-    getLeads().then((leads) => sendResponse({ leads }));
+    getLeads()
+      .then((leads) => sendResponse({ status: 'ok', leads }))
+      .catch((err) => {
+        sendResponse({ status: 'error', leads: [], error: err?.message || String(err) });
+      });
     return true;
   }
 
   // ── CLEAR_LEADS ───────────────────────────────────────────────────────────
   if (req.type === 'CLEAR_LEADS') {
-    clearLeads().then(() => {
-      sendResponse({ status: 'ok' });
-    });
+    clearLeads()
+      .then(() => {
+        sendResponse({ status: 'ok' });
+      })
+      .catch((err) => {
+        sendResponse({ status: 'error', error: err?.message || String(err) });
+      });
     return true;
   }
 
   // ── IMPORT_LEADS ───────────────────────────────────────────────────────────
   if (req.type === 'IMPORT_LEADS') {
-    importLeads(req.leads || [], req.groupName, req.groupId).then((res) => {
-      sendResponse({ status: 'ok', searchGroups: res.searchGroups, targetGroupId: res.targetGroupId });
-    });
+    importLeads(req.leads || [], req.groupName, req.groupId)
+      .then((res) => {
+        sendResponse({ status: 'ok', searchGroups: res.searchGroups, targetGroupId: res.targetGroupId });
+      })
+      .catch((err) => {
+        sendResponse({ status: 'error', error: err?.message || String(err) });
+      });
     return true;
   }
 
   // ── Forward DONE / ERROR to popup and update state ───────────────────────
   if (req.type === 'EXTRACTION_DONE' || req.type === 'EXTRACTION_ERROR') {
     setExtractionStatus({ isExtracting: false });
+    closeActiveDetailTab();
     chrome.runtime.sendMessage(req, () => {
       if (chrome.runtime.lastError) {
         /* ignore popup closed cleanly */
@@ -220,10 +263,14 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
   // ── EXPORT CSV (All leads) ────────────────────────────────────────────────
   if (req.type === 'EXPORT_CSV') {
     (async () => {
-      const leads = await getLeads();
-      const success = exportCsv(leads, 'all', () => sendResponse({ status: 'ok' }));
-      if (!success) {
-        sendResponse({ status: 'error' });
+      try {
+        const leads = await getLeads();
+        const success = exportCsv(leads, 'all', () => sendResponse({ status: 'ok' }));
+        if (!success) {
+          sendResponse({ status: 'error' });
+        }
+      } catch (err: any) {
+        sendResponse({ status: 'error', error: err?.message || String(err) });
       }
     })();
     return true;
@@ -232,10 +279,14 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
   // ── EXPORT XML (All leads) ────────────────────────────────────────────────
   if (req.type === 'EXPORT_XML') {
     (async () => {
-      const leads = await getLeads();
-      const success = exportXml(leads, 'all', () => sendResponse({ status: 'ok' }));
-      if (!success) {
-        sendResponse({ status: 'error' });
+      try {
+        const leads = await getLeads();
+        const success = exportXml(leads, 'all', () => sendResponse({ status: 'ok' }));
+        if (!success) {
+          sendResponse({ status: 'error' });
+        }
+      } catch (err: any) {
+        sendResponse({ status: 'error', error: err?.message || String(err) });
       }
     })();
     return true;

@@ -1,10 +1,9 @@
-import { Phone, Mail, Globe, MapPin, ChevronRight, Trash2, FileText } from 'lucide-react';
+import { Phone, Mail, Globe, MapPin, ChevronRight, FileText } from 'lucide-react';
 import type { Lead } from '@/types/lead';
 
 interface LeadCardProps {
   lead: Lead;
   onClick?: () => void;
-  onDelete?: (leadId: string) => void;
 }
 
 function FacebookIcon({ className }: { className?: string }) {
@@ -43,7 +42,7 @@ function WhatsAppIcon({ className }: { className?: string }) {
   );
 }
 
-export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
+export function LeadCard({ lead, onClick }: LeadCardProps) {
   const noWebsite = !lead.website;
 
   return (
@@ -60,19 +59,6 @@ export function LeadCard({ lead, onClick, onDelete }: LeadCardProps) {
           {lead.name}
         </div>
         <div className="flex items-center gap-1 shrink-0">
-          {onDelete && (
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onDelete(lead.id);
-              }}
-              className="p-1 rounded-md text-muted-foreground hover:text-terracotta hover:bg-terracotta-50 transition-colors duration-150 cursor-pointer"
-              title="Delete lead"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          )}
           <div className="flex items-center gap-0.5 text-[10px] text-muted-foreground group-hover:text-primary font-medium transition">
             <span>View details</span>
             <ChevronRight className="h-3.5 w-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />

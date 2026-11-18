@@ -1,5 +1,5 @@
 import { useState, useRef } from 'react';
-import { Search, Trash2, ChevronRight, Upload } from 'lucide-react';
+import { Search, ChevronRight, Upload } from 'lucide-react';
 import { useExtraction } from '@/hooks/useExtraction';
 import { Header } from '@/components/Header';
 import { SearchControls } from '@/components/SearchControls';
@@ -45,11 +45,9 @@ function App() {
     limit,
     setLimit,
     handleImportCSV,
-    handleDeleteLead,
-    handleUpdateRemark,
-    handleDeleteSearchGroup,
     handleExportGroupCSV,
     handleExportGroupXML,
+    backendConnected,
   } = useExtraction();
 
   const selectedGroup =
@@ -64,8 +62,6 @@ function App() {
         <SearchDetailView
           group={selectedGroup}
           onBack={goBack}
-          onDeleteGroup={handleDeleteSearchGroup}
-          onDeleteLead={handleDeleteLead}
           onExportCSV={handleExportGroupCSV}
           onExportXML={handleExportGroupXML}
           onSelectLead={setSelectedLead}
@@ -74,7 +70,7 @@ function App() {
       ) : (
         /* View 1: Home View (Search & History Directory) */
         <>
-          <Header platform={platform} platformColor={platformColor} />
+          <Header platform={platform} platformColor={platformColor} backendConnected={backendConnected} />
 
           <SearchControls
             query={query}
@@ -89,6 +85,7 @@ function App() {
             setLimit={setLimit}
             selectedPlatform={selectedPlatform}
             setSelectedPlatform={setSelectedPlatform}
+            backendConnected={backendConnected}
           />
 
           {/* Search History Directory Section */}
@@ -160,25 +157,7 @@ function App() {
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          const confirmed = window.confirm(
-                            `Delete search group "${group.query}" and its ${group.leads.length} leads?`
-                          );
-                          if (confirmed) {
-                            handleDeleteSearchGroup(group.id);
-                          }
-                        }}
-                        className="p-1.5 rounded-lg text-muted-foreground hover:text-terracotta hover:bg-terracotta-50 transition-colors duration-150 cursor-pointer"
-                        title="Delete search group"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                      <ChevronRight className="h-4 w-4 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all" />
-                    </div>
+                    <ChevronRight className="h-4 w-4 text-muted-foreground group-hover:text-primary group-hover:translate-x-0.5 transition-all shrink-0" />
                   </div>
                 ))
               )}
@@ -192,14 +171,6 @@ function App() {
         lead={selectedLead}
         isOpen={!!selectedLead}
         onClose={() => setSelectedLead(null)}
-        onUpdateRemark={(leadId, remark) => {
-          const gId =
-            selectedGroup?.id ||
-            searchGroups.find((g) => g.leads.some((l) => l.id === leadId))?.id ||
-            '';
-          handleUpdateRemark(gId, leadId, remark);
-          setSelectedLead((prev) => (prev ? { ...prev, remark } : null));
-        }}
       />
     </div>
   );
