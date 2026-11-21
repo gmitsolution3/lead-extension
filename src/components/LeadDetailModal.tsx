@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import { Dialog } from '@base-ui/react';
-import { X, Phone, Mail, Globe, MapPin, Copy, Check, ExternalLink, Sparkles, FileText } from 'lucide-react';
+import { X, Phone, Mail, Globe, MapPin, Copy, Check, ExternalLink, Target, FileText } from 'lucide-react';
 import type { Lead } from '@/types/lead';
 
 interface LeadDetailModalProps {
@@ -185,7 +185,7 @@ export function LeadDetailModal({
           {/* Opportunity Banner if !lead.website */}
           {!lead.website && (
             <div className="bg-terracotta-50 border border-terracotta-200 text-terracotta-800 rounded-xl p-3 text-xs flex items-center gap-2 font-medium shadow-2xs">
-              <Sparkles className="h-4 w-4 shrink-0 text-terracotta" />
+              <Target className="h-4 w-4 shrink-0 text-terracotta" />
               <span>No website detected. High-conversion prospect for outreach!</span>
             </div>
           )}

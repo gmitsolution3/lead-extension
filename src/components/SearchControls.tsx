@@ -124,7 +124,7 @@ export function SearchControls({
           placeholder={searchPlaceholder}
           className="w-full h-11 rounded-xl bg-card border border-border pl-10 pr-3.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:border-primary focus:ring-2 focus:ring-primary/20 shadow-2xs transition-all duration-150"
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => setQuery(e.target.value.toLowerCase())}
           onKeyDown={(e) => e.key === 'Enter' && !isExtracting && query.trim() && handleStart()}
           disabled={isExtracting}
         />

@@ -1,5 +1,5 @@
-import { useState, useRef } from 'react';
-import { Search, ChevronRight, Upload } from 'lucide-react';
+import { useState } from 'react';
+import { Search, ChevronRight } from 'lucide-react';
 import { useExtraction } from '@/hooks/useExtraction';
 import { Header } from '@/components/Header';
 import { SearchControls } from '@/components/SearchControls';
@@ -22,7 +22,6 @@ function formatRelativeTime(timestamp: number): string {
 
 function App() {
   const [selectedLead, setSelectedLead] = useState<Lead | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const {
     status,
@@ -38,15 +37,13 @@ function App() {
     selectedPlatform,
     setSelectedPlatform,
     isExtracting,
+    activeExtractionQuery,
     totalLeadsCount,
     activeGroupLeadsCount,
     handleStart,
     handleStop,
     limit,
     setLimit,
-    handleImportCSV,
-    handleExportGroupCSV,
-    handleExportGroupXML,
     backendConnected,
   } = useExtraction();
 
@@ -62,10 +59,22 @@ function App() {
         <SearchDetailView
           group={selectedGroup}
           onBack={goBack}
-          onExportCSV={handleExportGroupCSV}
-          onExportXML={handleExportGroupXML}
           onSelectLead={setSelectedLead}
-          onImportCSV={handleImportCSV}
+          isExtracting={isExtracting}
+          isCurrentGroupExtracting={
+            isExtracting &&
+            (activeExtractionQuery.toLowerCase() === selectedGroup.query.trim().toLowerCase() ||
+              !activeExtractionQuery)
+          }
+          activeExtractionQuery={activeExtractionQuery}
+          onStartScraping={(queryOverride, platformOverride, limitOverride) =>
+            handleStart(limitOverride, platformOverride, queryOverride)
+          }
+          onStopScraping={handleStop}
+          selectedPlatform={selectedPlatform}
+          backendConnected={backendConnected}
+          status={status}
+          errorMsg={errorMsg}
         />
       ) : (
         /* View 1: Home View (Search & History Directory) */
@@ -90,40 +99,15 @@ function App() {
 
           {/* Search History Directory Section */}
           <div className="flex-1 flex flex-col px-5 pt-3 pb-3 overflow-hidden min-h-0">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept=".csv"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  handleImportCSV(file);
-                }
-                e.target.value = '';
-              }}
-            />
-
             <div className="flex items-center justify-between mb-2 shrink-0">
               <span className="text-[11px] font-semibold tracking-wider text-muted-foreground uppercase">
                 Search History ({searchGroups.length})
               </span>
-              <div className="flex items-center gap-2">
-                {totalLeadsCount > 0 && (
-                  <span className="text-[11px] text-muted-foreground font-medium">
-                    {totalLeadsCount} total {totalLeadsCount === 1 ? 'lead' : 'leads'}
-                  </span>
-                )}
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex items-center gap-1 text-[11px] px-2.5 py-1 rounded-lg bg-card border border-border text-foreground hover:bg-secondary hover:border-border transition-all duration-150 cursor-pointer shadow-2xs font-medium"
-                  title="Import external or backup CSV leads into a new search group"
-                >
-                  <Upload className="h-3 w-3 text-muted-foreground" />
-                  <span>Import CSV</span>
-                </button>
-              </div>
+              {totalLeadsCount > 0 && (
+                <span className="text-[11px] text-muted-foreground font-medium">
+                  {totalLeadsCount} total {totalLeadsCount === 1 ? 'lead' : 'leads'}
+                </span>
+              )}
             </div>
 
             <div className="flex-1 overflow-y-auto flex flex-col gap-2 pr-0.5 min-h-0">

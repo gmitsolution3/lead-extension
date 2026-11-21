@@ -338,9 +338,11 @@ export function enqueueSaveLead(newLead: Lead): Promise<{ status: string; count:
       newLead.id = generateLeadId();
     }
 
-    // 2. Determine active query from extraction status
+    // 2. Determine active query from extraction status (normalized to lowercase)
     const status = await getExtractionStatus();
-    const activeQuery = (status.activeQuery || newLead.searchQuery || '').trim() || 'Direct Extraction';
+    const activeQuery =
+      (status.activeQuery || newLead.searchQuery || '').trim().toLowerCase() ||
+      'direct extraction';
     newLead.searchQuery = activeQuery;
 
     // 3. Save directly to Backend Database via API (No LocalStorage saving)

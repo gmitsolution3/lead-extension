@@ -23,6 +23,7 @@ export function useExtraction() {
   const [backendConnected, setBackendConnected] = useState<boolean | null>(null);
   const [backendError, setBackendError] = useState<string>('');
   const [query, setQuery] = useState('');
+  const [activeExtractionQuery, setActiveExtractionQuery] = useState<string>('');
   const [searchGroups, setSearchGroups] = useState<SearchGroup[]>([]);
   const [currentView, setCurrentView] = useState<ActiveView>({ name: 'HOME' });
   const [platform, setPlatform] = useState<PlatformType>('Google Maps');
@@ -77,8 +78,10 @@ export function useExtraction() {
       if (res?.isExtracting) {
         setStatus('extracting');
         if (res.activeQuery) {
-          setQuery(res.activeQuery);
-          pendingGroupQueryRef.current = res.activeQuery.trim();
+          const cleanActive = res.activeQuery.trim().toLowerCase();
+          setQuery(cleanActive);
+          setActiveExtractionQuery(cleanActive);
+          pendingGroupQueryRef.current = cleanActive;
         }
         if (res.activeTabId) {
           setTabId(res.activeTabId);
@@ -148,10 +151,12 @@ export function useExtraction() {
     const handler = (msg: any) => {
       if (msg.type === 'EXTRACTION_DONE') {
         setStatus('done');
+        setActiveExtractionQuery('');
         refreshSearchGroups();
       }
       if (msg.type === 'EXTRACTION_ERROR') {
         setStatus('error');
+        setActiveExtractionQuery('');
         setErrorMsg(msg.message || 'Something went wrong.');
       }
       if (msg.type === 'SEARCH_GROUPS_UPDATED') {
@@ -179,23 +184,31 @@ export function useExtraction() {
   }, []);
 
   // ── Start extraction (Auto-route to Search Detail View) ───────────────────
-  const handleStart = (limitOverride?: ExtractionLimit, platformOverride?: PlatformType) => {
+  const handleStart = (
+    limitOverride?: ExtractionLimit,
+    platformOverride?: PlatformType,
+    queryOverride?: string
+  ) => {
     if (backendConnected === false) {
       setStatus('error');
       setErrorMsg('Server is offline. Please ensure the server is running to collect and save leads.');
       return;
     }
-    if (!query.trim()) return;
-    const trimmed = query.trim();
+    const rawTarget = queryOverride !== undefined ? queryOverride : query;
+    if (!rawTarget || !rawTarget.trim()) return;
+    const trimmed = rawTarget.trim().toLowerCase();
     const effectiveLimit = limitOverride !== undefined ? limitOverride : limit;
     const effectivePlatform = platformOverride || selectedPlatform;
+
     setStatus('extracting');
+    setActiveExtractionQuery(trimmed);
     setErrorMsg('');
     pendingGroupQueryRef.current = trimmed;
+    setQuery(trimmed);
 
     // If matching group already exists, immediately switch view
     const existing = searchGroups.find(
-      (g) => g.query.trim().toLowerCase() === trimmed.toLowerCase()
+      (g) => g.query.trim().toLowerCase() === trimmed
     );
     if (existing) {
       setCurrentView({ name: 'GROUP_DETAIL', groupId: existing.id });
@@ -214,37 +227,45 @@ export function useExtraction() {
         (res) => {
           if (!res) {
             setStatus('error');
+            setActiveExtractionQuery('');
             setErrorMsg('Could not connect to background service. Please reload the extension.');
           } else if (res?.status === 'error') {
             setStatus('error');
+            setActiveExtractionQuery('');
             setErrorMsg(res.message || 'Invalid tab.');
           }
         }
       );
     };
 
-    if (tabId) {
-      sendStartCmd(tabId);
-    } else {
+    try {
       chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
-        const id = tabs[0]?.id;
+        const id = tabs[0]?.id || tabId;
         if (id) {
           setTabId(id);
           sendStartCmd(id);
         } else {
           setStatus('error');
+          setActiveExtractionQuery('');
           setErrorMsg('No active tab found.');
         }
       });
+    } catch {
+      if (tabId) {
+        sendStartCmd(tabId);
+      } else {
+        setStatus('error');
+        setActiveExtractionQuery('');
+        setErrorMsg('No active tab found.');
+      }
     }
   };
 
   // ── Stop extraction ───────────────────────────────────────────────────────
   const handleStop = () => {
     setStatus('idle');
-    if (tabId) {
-      sendMessageWithRetry({ type: 'STOP_SEARCH', tabId });
-    }
+    setActiveExtractionQuery('');
+    sendMessageWithRetry({ type: 'STOP_SEARCH', tabId });
   };
 
   // ── Import leads from CSV ────────────────────────────────────────────────
@@ -401,6 +422,7 @@ export function useExtraction() {
     setSelectedPlatform,
     tabId,
     isExtracting,
+    activeExtractionQuery,
     totalLeadsCount,
     activeGroupLeadsCount,
     handleStart,

@@ -21,7 +21,7 @@ async function processMockRequest(urlStr, method, body) {
   // POST /leads/save or /leads
   if (urlStr.includes('/leads/save') || (urlStr.endsWith('/leads') && method === 'POST')) {
     const candidate = body;
-    const activeQuery = (candidate.searchQuery || '').trim() || 'Direct Extraction';
+    const activeQuery = (candidate.searchQuery || '').trim().toLowerCase() || 'direct extraction';
     let group = backendGroups.find((g) => g.query.trim().toLowerCase() === activeQuery.toLowerCase());
     if (!group) {
       group = {

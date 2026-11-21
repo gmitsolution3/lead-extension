@@ -1,48 +1,62 @@
-import { useState, useMemo, useRef, useEffect } from 'react';
-import { ArrowLeft, Search, X, Download, Upload, ChevronDown } from 'lucide-react';
-import type { Lead, SearchGroup } from '@/types/lead';
+import { useState, useMemo, useEffect } from 'react';
+import { ArrowLeft, Search, X, ChevronDown, Play, Loader2, AlertCircle } from 'lucide-react';
+import type { Lead, SearchGroup, PlatformType, ExtractionLimit, Status } from '@/types/lead';
 import { LeadCard } from './LeadCard';
 
 interface SearchDetailViewProps {
   group: SearchGroup;
   onBack: () => void;
-  onExportCSV: (group: SearchGroup) => void;
-  onExportXML: (group: SearchGroup) => void;
   onSelectLead: (lead: Lead) => void;
-  onImportCSV?: (file: File, groupId: string) => void;
-}
-
-function formatRelativeTime(timestamp: number): string {
-  if (!timestamp) return '';
-  const d = new Date(timestamp);
-  const now = new Date();
-  const diffMs = now.getTime() - d.getTime();
-  const diffMin = Math.floor(diffMs / 60000);
-  if (diffMin < 1) return 'Just now';
-  if (diffMin < 60) return `${diffMin}m ago`;
-  const diffHours = Math.floor(diffMin / 60);
-  if (diffHours < 24) return `${diffHours}h ago`;
-  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  isExtracting?: boolean;
+  isCurrentGroupExtracting?: boolean;
+  activeExtractionQuery?: string;
+  onStartScraping?: (query: string, platform?: PlatformType, limit?: ExtractionLimit) => void;
+  onStopScraping?: () => void;
+  selectedPlatform?: PlatformType;
+  backendConnected?: boolean | null;
+  status?: Status;
+  errorMsg?: string;
 }
 
 export function SearchDetailView({
   group,
   onBack,
-  onExportCSV,
-  onExportXML,
   onSelectLead,
-  onImportCSV,
+  isExtracting = false,
+  isCurrentGroupExtracting = false,
+  activeExtractionQuery = '',
+  onStartScraping,
+  onStopScraping,
+  selectedPlatform = 'Google Maps',
+  backendConnected = true,
+  status = 'idle',
+  errorMsg = '',
 }: SearchDetailViewProps) {
   const [filterText, setFilterText] = useState('');
   const [filterNoWebsiteOnly, setFilterNoWebsiteOnly] = useState(false);
   const [filterSource, setFilterSource] = useState<string>('ALL');
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     setFilterSource('ALL');
     setFilterText('');
     setFilterNoWebsiteOnly(false);
   }, [group.id]);
+
+  const targetPlatform = useMemo<PlatformType>(() => {
+    if (selectedPlatform) return selectedPlatform;
+    for (const l of group.leads) {
+      if (l.source === 'Facebook') return 'Facebook';
+      if (l.source === 'LinkedIn') return 'LinkedIn';
+      if (l.source === 'Instagram') return 'Instagram';
+      if (l.source === 'Google Maps') return 'Google Maps';
+    }
+    return 'Google Maps';
+  }, [group.leads, selectedPlatform]);
+
+  const handleContinue = () => {
+    if (!onStartScraping || backendConnected === false) return;
+    onStartScraping(group.query, targetPlatform);
+  };
 
   const availableSources = useMemo(() => {
     const set = new Set<string>();
@@ -93,8 +107,8 @@ export function SearchDetailView({
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-background text-foreground overflow-hidden">
       {/* 1. Navigation Header Bar */}
-      <div className="px-5 py-3.5 border-b border-border bg-card/90 flex items-center justify-between gap-2 shrink-0 backdrop-blur-xs">
-        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+      <div className="px-5 py-3 border-b border-border bg-card/90 flex items-center justify-between gap-2 shrink-0 backdrop-blur-xs">
+        <div className="flex items-center gap-2 min-w-0 flex-1">
           <button
             type="button"
             onClick={onBack}
@@ -103,17 +117,99 @@ export function SearchDetailView({
           >
             <ArrowLeft className="h-4 w-4" />
           </button>
-          <div className="font-semibold text-foreground text-sm truncate leading-tight">
+          <div className="font-semibold text-foreground text-sm truncate leading-tight" title={group.query}>
             {group.query || 'Direct Extraction'}
           </div>
           <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-secondary text-secondary-foreground border border-border shrink-0">
             {group.leads.length} {group.leads.length === 1 ? 'lead' : 'leads'}
           </span>
-          <span className="text-[10px] text-muted-foreground shrink-0 hidden sm:inline">
-            {formatRelativeTime(group.createdAt)}
-          </span>
+        </div>
+
+        {/* Action Controls: Stop or Continue Scraping */}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {isCurrentGroupExtracting ? (
+            <button
+              type="button"
+              onClick={onStopScraping}
+              className="h-8 px-3 rounded-lg bg-terracotta-50 hover:bg-terracotta-100 border border-terracotta-200 text-terracotta-800 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer animate-pulse"
+              title="Stop scraping this search"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-terracotta" />
+              <span>Stop</span>
+            </button>
+          ) : isExtracting ? (
+            <button
+              type="button"
+              onClick={onStopScraping}
+              className="h-8 px-2.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 text-xs font-semibold flex items-center gap-1.5 transition-all shadow-2xs cursor-pointer"
+              title={`Another search is scraping ("${activeExtractionQuery}"). Click to stop.`}
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-700" />
+              <span>Stop Scraper</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={handleContinue}
+              disabled={backendConnected === false}
+              className="h-8 px-3 rounded-lg bg-primary hover:bg-botanical-800 text-primary-foreground text-xs font-semibold flex items-center gap-1.5 transition-all shadow-paper cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              title={backendConnected === false ? 'Server is offline' : `Continue scraping "${group.query}" on ${targetPlatform}`}
+            >
+              <Play className="h-3.5 w-3.5 fill-current" />
+              <span>Continue</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {/* Live Extraction In-Progress Banner */}
+      {isCurrentGroupExtracting && (
+        <div className="px-5 py-2 bg-sage-50 border-b border-sage-200 flex items-center justify-between text-xs text-botanical-800 animate-fadeIn shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="relative flex h-2 w-2 shrink-0">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-botanical-500 opacity-75"></span>
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-botanical-700"></span>
+            </span>
+            <span className="font-medium truncate">
+              Scraping in progress… <span className="font-semibold text-botanical-900">{group.leads.length} collected</span>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onStopScraping}
+            className="text-[11px] font-semibold text-terracotta hover:text-terracotta-900 bg-white/80 hover:bg-white border border-terracotta-200 px-2.5 py-0.5 rounded-md transition shrink-0 cursor-pointer"
+          >
+            Stop
+          </button>
+        </div>
+      )}
+
+      {/* Global Extraction Active for another query banner */}
+      {isExtracting && !isCurrentGroupExtracting && (
+        <div className="px-5 py-2 bg-amber-50 border-b border-amber-200 flex items-center justify-between text-xs text-amber-900 shrink-0">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Loader2 className="h-3 w-3 animate-spin text-amber-700 shrink-0" />
+            <span className="truncate">
+              Extracting <span className="font-semibold">"{activeExtractionQuery}"</span>
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={onStopScraping}
+            className="text-[11px] font-semibold text-amber-950 bg-white/80 hover:bg-white border border-amber-300 px-2.5 py-0.5 rounded-md transition shrink-0 cursor-pointer"
+          >
+            Stop
+          </button>
+        </div>
+      )}
+
+      {/* Error notification banner */}
+      {status === 'error' && errorMsg && (
+        <div className="px-5 py-2 bg-terracotta-50 border-b border-terracotta-200 flex items-center gap-2 text-xs text-terracotta-800 shrink-0">
+          <AlertCircle className="h-3.5 w-3.5 text-terracotta shrink-0" />
+          <span className="truncate leading-tight">{errorMsg}</span>
+        </div>
+      )}
 
       {/* 2. Local Filter Bar */}
       <div className="px-5 py-2.5 bg-background flex items-center gap-2 shrink-0 border-b border-border">
@@ -184,7 +280,7 @@ export function SearchDetailView({
       </div>
 
       {/* 3. Scrollable Leads List */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-3 flex flex-col gap-2.5 pr-4">
+      <div className="flex-1 min-h-0 overflow-y-auto px-5 py-3 flex flex-col gap-2.5 pr-4 pb-4">
         {group.leads.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-muted-foreground text-xs py-16 gap-1.5">
             <span className="font-medium text-foreground">No leads yet</span>
@@ -208,50 +304,6 @@ export function SearchDetailView({
             />
           ))
         )}
-      </div>
-
-      {/* 4. Fixed Export & Import Footer */}
-      <div className="p-3 border-t border-border bg-card/90 flex items-center gap-2 shrink-0 backdrop-blur-xs">
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".csv"
-          className="hidden"
-          onChange={(e) => {
-            const file = e.target.files?.[0];
-            if (file && onImportCSV) {
-              onImportCSV(file, group.id);
-            }
-            e.target.value = '';
-          }}
-        />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          className="h-9 px-3 rounded-xl bg-secondary/80 hover:bg-secondary border border-border text-xs text-secondary-foreground font-medium flex items-center justify-center gap-1.5 transition-all duration-150 shadow-2xs shrink-0 cursor-pointer"
-          title="Import external or backup CSV leads directly into this search group"
-        >
-          <Upload className="h-3.5 w-3.5 text-muted-foreground" />
-          <span>Import CSV</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onExportCSV(group)}
-          disabled={group.leads.length === 0}
-          className="flex-1 h-9 rounded-xl bg-primary hover:bg-botanical-800 text-primary-foreground text-xs font-medium flex items-center justify-center gap-1.5 transition-all duration-150 disabled:opacity-30 disabled:cursor-not-allowed shadow-paper cursor-pointer"
-        >
-          <Download className="h-3.5 w-3.5 text-primary-foreground" />
-          <span>Export CSV</span>
-        </button>
-        <button
-          type="button"
-          onClick={() => onExportXML(group)}
-          disabled={group.leads.length === 0}
-          className="flex-1 h-9 rounded-xl bg-secondary/80 hover:bg-secondary border border-border text-xs text-secondary-foreground font-medium flex items-center justify-center gap-1.5 transition-all duration-150 disabled:opacity-30 disabled:cursor-not-allowed shadow-2xs cursor-pointer"
-        >
-          <Download className="h-3.5 w-3.5 text-muted-foreground" />
-          <span>Export XML</span>
-        </button>
       </div>
     </div>
   );

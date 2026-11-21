@@ -48,10 +48,11 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
   // ── START_SEARCH: navigate tab if needed then trigger scraper ──────────────
   if (req.type === 'START_SEARCH') {
-    const { query, tabId, limit, platform = 'Google Maps' } = req;
+    const { query: rawQuery, tabId, limit, platform = 'Google Maps' } = req;
+    const query = (rawQuery || '').trim().toLowerCase();
     
     let targetUrl = '';
-    const cleanQ = encodeURIComponent((query || '').trim());
+    const cleanQ = encodeURIComponent(query);
 
     switch (platform) {
       case 'Facebook':
@@ -72,13 +73,13 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
     const handleNavigation = async (validTabId: number) => {
       await setExtractionStatus({
         isExtracting: true,
-        activeQuery: query || '',
+        activeQuery: query,
         activeTabId: validTabId,
         limit: limit ?? 0,
         platform,
       });
 
-      const knownLeads = await getKnownLeadsForQuery(query || '');
+      const knownLeads = await getKnownLeadsForQuery(query);
 
       chrome.tabs.get(validTabId, (tab) => {
         if (chrome.runtime.lastError || !tab) {
@@ -87,7 +88,17 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
           return;
         }
 
-        if (tab.url && tab.url === targetUrl) {
+        const isSameSearch = Boolean(
+          tab.url && (
+            tab.url === targetUrl ||
+            (platform === 'Google Maps' && tab.url.includes('/maps/search/' + cleanQ)) ||
+            (platform === 'Facebook' && tab.url.includes('/search/pages/?q=' + cleanQ)) ||
+            (platform === 'LinkedIn' && tab.url.includes('/search/results/companies/?keywords=' + cleanQ)) ||
+            (platform === 'Instagram' && tab.url.includes('/explore/tags/' + cleanQ.replace(/%20|\+/g, '')))
+          )
+        );
+
+        if (isSameSearch) {
           sendStartScrapingWithRetry(validTabId, query, knownLeads, limit, platform);
         } else {
           navigateTabAndScrape(validTabId, targetUrl, query, knownLeads, limit, platform);
@@ -109,15 +120,30 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
 
   // ── STOP: forward stop to content script ─────────────────────────────────
   if (req.type === 'STOP_SEARCH') {
-    setExtractionStatus({ isExtracting: false });
-    closeActiveDetailTab();
-    if (req.tabId) {
-      chrome.tabs.sendMessage(req.tabId, { action: 'STOP_EXTRACTION' }, () => {
-        if (chrome.runtime.lastError) {
-          /* ignore */
+    getExtractionStatus()
+      .then((cur) => {
+        const targetTabId = req.tabId || cur.activeTabId;
+        setExtractionStatus({ isExtracting: false, activeTabId: null });
+        closeActiveDetailTab();
+        if (targetTabId) {
+          chrome.tabs.sendMessage(targetTabId, { action: 'STOP_EXTRACTION' }, () => {
+            if (chrome.runtime.lastError) {
+              /* ignore */
+            }
+          });
+        }
+      })
+      .catch(() => {
+        setExtractionStatus({ isExtracting: false, activeTabId: null });
+        closeActiveDetailTab();
+        if (req.tabId) {
+          chrome.tabs.sendMessage(req.tabId, { action: 'STOP_EXTRACTION' }, () => {
+            if (chrome.runtime.lastError) {
+              /* ignore */
+            }
+          });
         }
       });
-    }
     sendResponse({ status: 'stopping' });
     return false;
   }
