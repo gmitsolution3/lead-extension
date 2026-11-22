@@ -47,8 +47,8 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
   }
 
   // ── START_SEARCH: navigate tab if needed then trigger scraper ──────────────
-  if (req.type === 'START_SEARCH') {
-    const { query: rawQuery, tabId, limit, platform = 'Google Maps' } = req;
+  if (req.type === 'START_SEARCH' || req.type === 'START_SEARCH_FROM_DASHBOARD') {
+    const { query: rawQuery, tabId, limit, platform = 'Google Maps', openNewTab } = req;
     const query = (rawQuery || '').trim().toLowerCase();
     
     let targetUrl = '';
@@ -106,7 +106,14 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
       });
     };
 
-    if (tabId) {
+    if (openNewTab || req.type === 'START_SEARCH_FROM_DASHBOARD') {
+      // When triggered from the web dashboard, open a fresh dedicated browser tab
+      chrome.tabs.create({ url: targetUrl, active: true }, (newTab) => {
+        if (newTab?.id) {
+          handleNavigation(newTab.id);
+        }
+      });
+    } else if (tabId) {
       handleNavigation(tabId);
     } else {
       chrome.tabs.query({ active: true, lastFocusedWindow: true }, (tabs) => {
@@ -114,7 +121,7 @@ chrome.runtime.onMessage.addListener((req: any, _sender, sendResponse: any) => {
       });
     }
 
-    sendResponse({ status: 'navigating' });
+    sendResponse({ status: 'navigating', platform, query });
     return false;
   }
 

@@ -86,6 +86,69 @@ try {
       console.warn('[LeadScraper] Listener error:', e);
     }
   });
+
+  // ── Web Dashboard Bridge Listener ──────────────────────────────────────────
+  window.addEventListener('message', (event) => {
+    // Only accept messages from same window and designated dashboard source
+    if (event.source !== window || !event.data || event.data.source !== 'GM_DASHBOARD') {
+      return;
+    }
+
+    const { type, payload } = event.data;
+
+    // Handshake check
+    if (type === 'PING') {
+      window.postMessage(
+        {
+          source: 'GM_EXTENSION',
+          type: 'PONG',
+          version: '1.0.0',
+          ready: true,
+        },
+        '*'
+      );
+      return;
+    }
+
+    // Trigger Search from Dashboard
+    if (type === 'TRIGGER_SEARCH') {
+      const { query, platform, limit } = payload || {};
+      chrome.runtime.sendMessage(
+        {
+          type: 'START_SEARCH_FROM_DASHBOARD',
+          query,
+          platform: platform || 'Google Maps',
+          limit: limit ?? 0,
+          openNewTab: true,
+        },
+        (response) => {
+          window.postMessage(
+            {
+              source: 'GM_EXTENSION',
+              type: 'SEARCH_TRIGGERED',
+              success: !chrome.runtime.lastError,
+              response,
+              error: chrome.runtime.lastError?.message,
+            },
+            '*'
+          );
+        }
+      );
+    }
+  });
+
+  // Announce presence on initial load
+  try {
+    window.postMessage(
+      {
+        source: 'GM_EXTENSION',
+        type: 'PONG',
+        version: '1.0.0',
+        ready: true,
+      },
+      '*'
+    );
+  } catch {}
 } catch (globalErr) {
   console.warn('[LeadScraper] Init error:', globalErr);
 }
