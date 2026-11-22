@@ -96,17 +96,21 @@ try {
 
     const { type, payload } = event.data;
 
-    // Handshake check
-    if (type === 'PING') {
-      window.postMessage(
-        {
-          source: 'GM_EXTENSION',
-          type: 'PONG',
-          version: '1.0.0',
-          ready: true,
-        },
-        '*'
-      );
+    // Handshake & Sync Check: Fetch real-time status from background worker
+    if (type === 'PING' || type === 'SYNC') {
+      chrome.runtime.sendMessage({ type: 'GET_EXTRACTION_STATUS' }, (status) => {
+        const lastErr = chrome.runtime.lastError;
+        window.postMessage(
+          {
+            source: 'GM_EXTENSION',
+            type: type === 'SYNC' ? 'SYNC_DONE' : 'PONG',
+            version: '1.0.0',
+            ready: !lastErr,
+            extractionStatus: status || null,
+          },
+          '*'
+        );
+      });
       return;
     }
 
