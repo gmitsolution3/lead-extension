@@ -1,14 +1,47 @@
 import axios from 'axios';
 
-export const API_BASE_URL = 'http://localhost:9000/api/v1';
+/**
+ * Backend API Base URLs (synchronized with dashboard/.env):
+ * - Local Development: NEXT_PUBLIC_DEV_API_BASE_URL
+ * - Production: NEXT_PUBLIC_API_BASE_URL
+ */
+export const DEV_API_BASE_URL = 'http://localhost:9000/api/v1';
+export const PROD_API_BASE_URL = 'https://lead-crm-backend-xzwq.onrender.com/api/v1';
+
+// Determine active base URL: in Vite, import.meta.env.DEV is true during dev and false in production build
+const isDev = Boolean(import.meta.env?.DEV);
+
+export const API_BASE_URL = (
+  (import.meta.env?.VITE_API_BASE_URL as string) ||
+  (isDev ? DEV_API_BASE_URL : PROD_API_BASE_URL)
+).replace(/\/+$/, '');
 
 export const axiosInstance = axios.create({
   baseURL: API_BASE_URL,
-  timeout: 10000,
+  timeout: 15000,
   headers: {
     'Content-Type': 'application/json',
     Accept: 'application/json',
   },
+});
+
+// Request interceptor: dynamically allows runtime environment switching via chrome.storage.local
+axiosInstance.interceptors.request.use(async (config) => {
+  if (typeof chrome !== 'undefined' && chrome.storage?.local) {
+    try {
+      const stored = await chrome.storage.local.get(['apiEnvironment', 'customApiUrl']);
+      if (stored?.customApiUrl) {
+        config.baseURL = (stored.customApiUrl as string).replace(/\/+$/, '');
+      } else if (stored?.apiEnvironment === 'local') {
+        config.baseURL = DEV_API_BASE_URL;
+      } else if (stored?.apiEnvironment === 'production') {
+        config.baseURL = PROD_API_BASE_URL;
+      }
+    } catch {
+      // Keep configured baseURL if storage read fails
+    }
+  }
+  return config;
 });
 
 export default axiosInstance;
