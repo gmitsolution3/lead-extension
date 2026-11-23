@@ -6,7 +6,7 @@ import axios from 'axios';
  * - Production: NEXT_PUBLIC_API_BASE_URL
  */
 export const DEV_API_BASE_URL = 'http://localhost:9000/api/v1';
-export const PROD_API_BASE_URL = 'https://lead-crm-backend-xzwq.onrender.com/api/v1';
+export const PROD_API_BASE_URL = 'https://lead-crm-backend-ten.vercel.app/api/v1';
 
 // Determine active base URL: in Vite, import.meta.env.DEV is true during dev and false in production build
 const isDev = Boolean(import.meta.env?.DEV);
