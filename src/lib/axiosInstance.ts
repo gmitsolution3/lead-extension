@@ -25,11 +25,18 @@ export const axiosInstance = axios.create({
   },
 });
 
-// Request interceptor: dynamically allows runtime environment switching via chrome.storage.local
+// Request interceptor: dynamically allows runtime environment switching & attaches Extension API Key
 axiosInstance.interceptors.request.use(async (config) => {
+  let extensionApiKey =
+    (import.meta.env?.VITE_EXTENSION_API_KEY as string | undefined) || "";
+
   if (typeof chrome !== 'undefined' && chrome.storage?.local) {
     try {
-      const stored = await chrome.storage.local.get(['apiEnvironment', 'customApiUrl']);
+      const stored = await chrome.storage.local.get([
+        'apiEnvironment',
+        'customApiUrl',
+        'extensionApiKey',
+      ]);
       if (stored?.customApiUrl) {
         config.baseURL = (stored.customApiUrl as string).replace(/\/+$/, '');
       } else if (stored?.apiEnvironment === 'local') {
@@ -37,10 +44,18 @@ axiosInstance.interceptors.request.use(async (config) => {
       } else if (stored?.apiEnvironment === 'production') {
         config.baseURL = PROD_API_BASE_URL;
       }
+      if (stored?.extensionApiKey) {
+        extensionApiKey = String(stored.extensionApiKey);
+      }
     } catch {
       // Keep configured baseURL if storage read fails
     }
   }
+
+  if (extensionApiKey) {
+    config.headers['x-extension-token'] = extensionApiKey;
+  }
+
   return config;
 });
 
